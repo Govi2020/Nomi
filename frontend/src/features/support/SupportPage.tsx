@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState } from 'react'
-import { Check, ChevronRight, Download, LockKeyhole, Printer, RefreshCw, Trash as Trash2, Cancel as X } from '../../components/icons'
+import { ArtificialIntelligence, AudioLines, Check, ChevronRight, Download, LockKeyhole, Paperclip, Printer, RefreshCw, RotateCcw, Trash as Trash2, Cancel as X } from '../../components/icons'
 import type { DiaryEntry, Page } from '../../types'
 import { PageHeading } from '../../components/PageHeading'
 import { energyOptions, moodOptions, type UserPreferences } from '../../services/userPreferences'
@@ -7,6 +7,8 @@ import { clinicalReportService, type ClinicalReport } from '../../services/clini
 import { apiClient } from '../../services/apiClient'
 import { isTauri } from '@tauri-apps/api/core'
 import { colorThemes, type ThemeId } from '../../theme'
+import { OnboardingModal } from '../../components/OnboardingModal'
+import type { OnboardingStep } from '../../components/OnboardingScreen'
 
 type SupportPerson = {
   name: string
@@ -57,6 +59,7 @@ export function SupportPage({ page, theme, onThemeChange, preferences, onPrefere
   const [tasks, setTasks] = useState<SupportTask[]>([])
   const [listLoading, setListLoading] = useState(false)
   const [listError, setListError] = useState('')
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null)
 
   useEffect(() => {
     if (page !== 'People' && page !== 'Tasks') return
@@ -295,6 +298,16 @@ export function SupportPage({ page, theme, onThemeChange, preferences, onPrefere
             </section>
           </article>
         </>}
+      </section>
+      <section className="settings-section settings-setup" aria-labelledby="settings-setup">
+        <div className="settings-section-heading"><h2 id="settings-setup">Setup and downloads</h2><p>Return to these setup steps anytime to check local AI or prepare speech and handwriting tools.</p></div>
+        <div className="settings-setup-actions">
+          <button className="settings-secondary-action" onClick={() => setOnboardingStep('welcome')}><RotateCcw size={15} />Run onboarding</button>
+          <button className="settings-secondary-action" onClick={() => setOnboardingStep('ollama')}><ArtificialIntelligence size={15} />Check Ollama and AI models</button>
+          <button className="settings-secondary-action" onClick={() => setOnboardingStep('voice')}><AudioLines size={15} />Voice and transcription models</button>
+          <button className="settings-secondary-action" onClick={() => setOnboardingStep('trocr')}><Paperclip size={15} />Handwriting model</button>
+        </div>
+        <OnboardingModal step={onboardingStep} onClose={() => setOnboardingStep(null)} />
       </section>
     </>}
   </section>

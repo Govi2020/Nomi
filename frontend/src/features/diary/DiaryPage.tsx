@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArtificialIntelligence, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Code as Code2, Compass, Feather, List, Mic, MicOff, Paperclip, Add as Plus, RotateCcw, Search, Sparkles, Underline, Cancel as X } from '../../components/icons'
 import type { DiaryBlock, DiaryEntry } from '../../types'
@@ -8,6 +8,72 @@ import { preloadWhisper, transcribePcm } from '../../services/localTranscription
 import { type AudioFrame, mergeOverlappingTranscript, sanitizeTranscribedText } from './transcript'
 import { PageHeading } from '../../components/PageHeading'
 import { energyOptions, moodOptions } from '../../services/userPreferences'
+import { trOCRService } from '../../services/trOCRService'
+
+function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (content: string) => void }) {
+  const [files, setFiles] = useState<File[]>([])
+  const [texts, setTexts] = useState<string[]>([])
+  const [processing, setProcessing] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [progress, setProgress] = useState('')
+  const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [previews, setPreviews] = useState<string[]>([])
+
+  useEffect(() => {
+    const urls = files.map(file => URL.createObjectURL(file))
+    setPreviews(urls)
+    return () => urls.forEach(URL.revokeObjectURL)
+  }, [files])
+
+  const addFiles = (list: FileList | File[]) => {
+    const images = Array.from(list).filter(file => file.type.startsWith('image/'))
+    if (images.length !== list.length) setError('Choose image files such as JPG, PNG, or WebP.')
+    if (images.length) setFiles(current => [...current, ...images])
+  }
+  const processImages = async () => {
+    if (!files.length || processing) return
+    setProcessing(true)
+    setError('')
+    try {
+      setTexts(await trOCRService.recognizeMultiple(files, setProgress))
+      setProgress('Text is ready. Review it before adding it to your diary.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not read the images. Please try again.')
+    } finally {
+      setProcessing(false)
+    }
+  }
+  const selectedFiles = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.currentTarget.files) addFiles(event.currentTarget.files)
+    event.currentTarget.value = ''
+  }
+  const dropImages = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    addFiles(event.dataTransfer.files)
+  }
+
+  return <section className="page-content from-image-page">
+    <button className="back-link" onClick={onBack}><ChevronLeft size={15} /> Back to diary</button>
+    <header className="from-image-header"><span className="eyebrow">FROM IMAGE</span><h1>Bring handwritten notes into your diary</h1><p>Choose photos of your notes. Nomi reads them on this device, then lets you review the text.</p></header>
+    {!texts.length ? <>
+      <div className="from-image-dropzone" role="button" tabIndex={0} onClick={() => inputRef.current?.click()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inputRef.current?.click() } }} onDragOver={event => event.preventDefault()} onDrop={dropImages}>
+        <input ref={inputRef} type="file" accept="image/*" multiple hidden onChange={selectedFiles} />
+        <b>Choose or drop images here</b><small>JPG, PNG, and other image files · multiple images supported</small>
+      </div>
+      {!!files.length && <div className="from-image-previews">{files.map((file, index) => <figure className="from-image-preview" key={`${file.name}-${file.lastModified}-${index}`}>
+        {previews[index] && <img src={previews[index]} alt={`Preview of ${file.name}`} />}
+        <figcaption>{file.name}</figcaption><button type="button" aria-label={`Remove ${file.name}`} disabled={processing} onClick={() => setFiles(current => current.filter((_, item) => item !== index))}>Remove</button>
+      </figure>)}</div>}
+      <button className="from-image-primary" type="button" disabled={!files.length || processing} onClick={() => void processImages()}>{processing ? 'Reading images…' : `Read ${files.length || ''} ${files.length === 1 ? 'image' : 'images'}`}</button>
+    </> : <>
+      <p className="from-image-progress" role="status">{progress}</p>
+      {texts.map((text, index) => <label className="from-image-text-block" key={index}><span>Text from image {index + 1}</span><textarea value={text} onChange={event => setTexts(current => current.map((value, item) => item === index ? event.target.value : value))} rows={Math.min(12, Math.max(3, text.split('\n').length + 1))} /></label>)}
+      <div className="from-image-actions"><button type="button" disabled={creating} onClick={() => { setTexts([]); setProgress('') }}>Choose different images</button><button className="from-image-primary" type="button" disabled={creating || !texts.some(text => text.trim())} onClick={() => { setCreating(true); onCreate(texts.filter(text => text.trim()).join('\n\n')) }}>{creating ? 'Creating…' : 'Create diary entry'}</button></div>
+    </>}
+    {error && <p className="from-image-error" role="alert">{error}</p>}
+  </section>
+}
 
 function NotebookPreferenceSelect({ id, label, value, options, onChange }: { id: string; label: string; value: string; options: string[]; onChange: (value: string) => void }) {
   return <details className="notebook-preference-select">
@@ -64,7 +130,7 @@ function rawOffsetForFormattedText(value: string, visibleOffset: number) {
   return raw
 }
 
-export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, useMemoryForDigDeeper, autoGenerateMood, onDelete }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; useMemoryForDigDeeper: boolean; autoGenerateMood: boolean; onDelete: (entry: DiaryEntry) => Promise<void> }) {
+export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, useMemoryForDigDeeper, autoGenerateMood, onDelete, showFromImage, onFromImageOpen, onFromImageClose }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; useMemoryForDigDeeper: boolean; autoGenerateMood: boolean; onDelete: (entry: DiaryEntry) => Promise<void>; showFromImage: boolean; onFromImageOpen: () => void; onFromImageClose: () => void }) {
   const [search, setSearch] = useState('')
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const [mediaUploadError, setMediaUploadError] = useState('')
@@ -817,6 +883,14 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
   }
 
   const filteredDiary = diary.filter(entry => `${entry.title} ${entry.content} ${entry.date}`.toLowerCase().includes(search.toLowerCase()))
+  const createFromImageEntry = (content: string) => {
+    const title = content.split('\n').map(line => line.trim()).find(Boolean)?.slice(0, 100) ?? 'From image'
+    const date = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(new Date())
+    onSelect({ id: 'new', date, title, content, mood: defaultMood, energy: defaultEnergy, topics: [], people: [], memoryIds: [], media: [], blocks: [] })
+    onFromImageClose()
+    setEditingDiary(true)
+  }
+  if (showFromImage) return <FromImageFlow onBack={() => { onFromImageClose(); onSelect(null) }} onCreate={createFromImageEntry} />
   const diaryParts: ({ type: 'text'; start: number; end: number } | { type: 'block'; block: DiaryBlock })[] = []
   if (selected) {
     let start = 0
@@ -885,7 +959,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
 
   return <section className="page-content diary-library">
     <PageHeading eyebrow="YOUR OWN WORDS, HELD GENTLY" title="Your diary" subtitle="A space for your thoughts, plans, and everything in between." />
-    <button className="diary-new-entry" onClick={createEntry}><Plus size={19} /><span>New entry</span><ChevronRight size={16} /></button>
+    <div className="diary-library-header"><button className="diary-new-entry" onClick={createEntry}><Plus size={19} /><span>New entry</span><ChevronRight size={16} /></button><button className="diary-from-image" onClick={onFromImageOpen}>from image →</button></div>
     <label className="diary-search"><Search size={15} /><input aria-label="Search entries" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search entries" /><span>{filteredDiary.length} entries</span></label>
     {loadError && <p className="diary-load-error" role="alert">Could not load diary entries: {loadError}</p>}
     {filteredDiary.length ? <div className="diary-library-list">{filteredDiary.map((entry, index) => <div className="diary-library-row" key={entry.id} onClick={() => { saveRequestRef.current += 1; setSaveState('saved'); setSaveError(''); onSelect(entry) }}>
