@@ -1,15 +1,17 @@
 import asyncio
+import hashlib
 import json
 import re
 import os
 import secrets
+import tempfile
 import uuid
 from datetime import date
 from typing import Literal
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -165,6 +167,59 @@ async def process_health():
         "version": config.APP_VERSION,
         "instance": os.environ.get("NOMI_INSTANCE_ID", ""),
     }
+
+
+def _model_cache_paths(key: str):
+    if not key or len(key) > 8192:
+        raise HTTPException(status_code=422, detail="Invalid model cache key.")
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    path = config.MODEL_CACHE_DIR / digest[:2] / digest[2:]
+    return path, path.with_suffix(".json")
+
+
+@app.get("/api/model-cache")
+def get_model_cache(key: str = Query(..., min_length=1, max_length=8192)):
+    path, metadata_path = _model_cache_paths(key)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Model file is not cached yet.")
+    content_type = "application/octet-stream"
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if isinstance(metadata.get("content_type"), str):
+            content_type = metadata["content_type"]
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pass
+    return FileResponse(path, media_type=content_type)
+
+
+@app.put("/api/model-cache")
+async def put_model_cache(
+    request: Request,
+    key: str = Query(..., min_length=1, max_length=8192),
+    content_type: str = Query(default="application/octet-stream", max_length=200),
+):
+    path, metadata_path = _model_cache_paths(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    total = 0
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".download-", delete=False) as cached_file:
+            temp_path = Path(cached_file.name)
+            async for chunk in request.stream():
+                if chunk:
+                    cached_file.write(chunk)
+                    total += len(chunk)
+        if not total:
+            raise HTTPException(status_code=422, detail="The model file is empty.")
+        os.replace(temp_path, path)
+        metadata_temp = metadata_path.with_suffix(".tmp")
+        metadata_temp.write_text(json.dumps({"content_type": content_type}), encoding="utf-8")
+        os.replace(metadata_temp, metadata_path)
+    except Exception:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
+        raise
+    return {"stored": True, "bytes": total}
 
 
 def _audio_path(audio_id):

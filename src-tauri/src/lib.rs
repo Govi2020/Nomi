@@ -138,6 +138,16 @@ fn install_nemotron() -> Result<PathBuf, String> {
     nemotron_executable()
 }
 
+fn nemotron_model_cache_dir() -> Result<PathBuf, String> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| "Could not locate your Windows user data folder.".to_owned())?;
+    let path = local.join("NeMoSpeech").join("models");
+    fs::create_dir_all(&path)
+        .map_err(|error| format!("Could not prepare the Nemotron model folder: {error}"))?;
+    Ok(path)
+}
+
 fn nemotron_ready(port: u16) -> bool {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let Ok(mut stream) = TcpStream::connect_timeout(&address.into(), Duration::from_millis(250))
@@ -171,6 +181,7 @@ fn ensure_nemotron(manager: &NemotronManager) -> Result<(PathBuf, u16), String> 
         Ok(path) => path,
         Err(_) => install_nemotron()?,
     };
+    let model_cache = nemotron_model_cache_dir()?;
     let port = pick_loopback_port()?;
     let port_text = port.to_string();
     let origin = if cfg!(debug_assertions) {
@@ -191,6 +202,7 @@ fn ensure_nemotron(manager: &NemotronManager) -> Result<(PathBuf, u16), String> 
             "--cors-origin",
             origin,
         ])
+        .env("NEMO_SPEECH_MODEL_DIR", model_cache)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -570,6 +582,11 @@ fn spawn_backend(
             .app_local_data_dir()
             .map_err(|error| error.to_string())?
     };
+    let model_cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("Could not locate the local model folder: {error}"))?
+        .join("models");
     let working_dir = if cfg!(debug_assertions) {
         root.clone()
     } else {
@@ -577,6 +594,8 @@ fn spawn_backend(
     };
     fs::create_dir_all(&data_dir)
         .map_err(|error| format!("Could not create app data directory: {error}"))?;
+    fs::create_dir_all(&model_cache_dir)
+        .map_err(|error| format!("Could not create the local model folder: {error}"))?;
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create app log directory: {error}"))?;
@@ -621,6 +640,7 @@ fn spawn_backend(
         .env("NOMI_HOST", "127.0.0.1")
         .env("NOMI_PORT", &port_text)
         .env("NOMI_DATA_DIR", data_dir)
+        .env("NOMI_MODEL_CACHE_DIR", model_cache_dir)
         .env("NOMI_INSTANCE_ID", &instance)
         .env("NOMI_APP_VERSION", app.package_info().version.to_string())
         .stdin(Stdio::piped())

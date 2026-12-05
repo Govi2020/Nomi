@@ -1,4 +1,5 @@
 import './onnxRuntime'
+import { setApiRuntimeConfig } from './apiClient'
 
 const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX'
 const DEFAULT_VOICE = 'af_bella'
@@ -25,8 +26,13 @@ function getModel(id: number) {
   return modelPromise
 }
 
-self.onmessage = async (event: MessageEvent<{ id: number; type: 'preload' | 'generate'; text?: string; speed?: number }>) => {
+self.onmessage = async (event: MessageEvent<{ id?: number; type: 'configure' | 'preload' | 'generate'; text?: string; speed?: number; runtime?: { baseUrl: string; token?: string } }>) => {
+  if (event.data.type === 'configure') {
+    if (event.data.runtime) setApiRuntimeConfig(event.data.runtime)
+    return
+  }
   const { id, type, text, speed } = event.data
+  if (id === undefined) return
   try {
     const model = await getModel(id)
     if (type === 'preload') {

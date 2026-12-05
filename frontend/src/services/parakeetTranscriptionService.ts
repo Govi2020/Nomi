@@ -1,5 +1,6 @@
 import { sanitizeTranscribedText } from '../features/diary/transcript'
 import { resamplePcm } from './localTranscriptionService'
+import './onnxRuntime'
 
 const MODEL_ID = 'ysdede/parakeet-tdt-0.6b-v2-onnx-tfjs4'
 type ProgressHandler = (message: string) => void

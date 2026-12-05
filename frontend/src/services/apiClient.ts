@@ -17,6 +17,15 @@ const browserBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 const state: BackendState = { baseUrl: browserBaseUrl }
 const mediaObjectUrls = new Map<string, Promise<string>>()
 
+export function getApiRuntimeConfig() {
+  return { baseUrl: state.baseUrl, token: state.token }
+}
+
+export function setApiRuntimeConfig(config: { baseUrl: string; token?: string }) {
+  state.baseUrl = config.baseUrl
+  state.token = config.token
+}
+
 export const resolveApiUrl = (path: string) => `${state.baseUrl}${path}`
 
 export async function getBackendInfo(): Promise<BackendInfo> {

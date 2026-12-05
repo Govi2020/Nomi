@@ -1,3 +1,5 @@
+import { getApiRuntimeConfig } from './apiClient'
+
 type ProgressHandler = (message: string) => void
 type WorkerReply = { id: number; type: 'progress'; message: string }
   | { id: number; type: 'audio'; audio: ArrayBuffer; mimeType: string }
@@ -11,6 +13,7 @@ const pendingRequests = new Map<number, { resolve: (value: Blob | void) => void;
 function getWorker() {
   if (speechWorker) return speechWorker
   const worker = new Worker(new URL('./kokoroSpeechWorker.ts', import.meta.url), { type: 'module' })
+  worker.postMessage({ type: 'configure', runtime: getApiRuntimeConfig() })
   worker.onmessage = (event: MessageEvent<WorkerReply>) => {
     const message = event.data
     const pending = pendingRequests.get(message.id)

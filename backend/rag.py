@@ -192,10 +192,34 @@ INTERNAL_DETAIL = re.compile(
     r"\btools?\b.{0,50}\b(?:error|failed|failure|unavailable|encountered)\b",
     re.IGNORECASE,
 )
+WEAK_ANSWER = re.compile(
+    r"couldn.t find (?:a )?(?:clear|direct|specific|useful|complete|strong)\b|"
+    r"not enough (?:detail|information|context|evidence)|not enough to (?:say|draw)|"
+    r"no clear (?:pattern|answer|match)|couldn.t see (?:a|any) pattern|"
+    r"couldn.t find (?:anything|any|enough)|couldn.t answer that from|"
+    r"nothing (?:interesting|meaningful|significant|relevant)|"
+    r"\btypo\b|did you mean|meant to (?:search|say)|confirm if you meant|"
+    r"(?:too|quite) (?:brief|short|little) (?:to|for)\b|"
+    r"could you (?:tell|give|choose|pick)|would you like to (?:look|try) (?:at|another)",
+    re.IGNORECASE,
+)
 
 
 def _has_internal_details(answer):
     return bool(INTERNAL_DETAIL.search(answer or ""))
+
+
+def _needs_direct_search(result):
+    return not result.get("sources") or bool(WEAK_ANSWER.search(result.get("answer", "")))
+
+
+async def _use_direct_matches(question, result):
+    if not _needs_direct_search(result):
+        return result
+    matches = await raw_search(question)
+    if matches["sources"]:
+        matches["answer"] = "I couldn’t find a clear reflection, so here are the closest matching journal entries."
+    return matches
 
 
 def _without_entry_ids(answer):
@@ -469,7 +493,9 @@ async def answer_question(question, mode="Recall", history=None):
         tools = []
     if tools:
         try:
-            return await _answer_with_tools(question, tools, mode, history)
+            result = await _answer_with_tools(question, tools, mode, history)
         except Exception:
-            pass
-    return await _answer_fallback(question, mode, history)
+            result = await _answer_fallback(question, mode, history)
+    else:
+        result = await _answer_fallback(question, mode, history)
+    return await _use_direct_matches(question, result)

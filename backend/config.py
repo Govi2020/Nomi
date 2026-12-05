@@ -7,6 +7,7 @@ DB_PATH = DATA_DIR / "journal.db"
 AUDIO_DIR = DATA_DIR / "audio"
 MEDIA_DIR = DATA_DIR / "media"
 LOG_DIR = DATA_DIR / "logs"
+MODEL_CACHE_DIR = Path(os.environ.get("NOMI_MODEL_CACHE_DIR", DATA_DIR / "cache" / "models"))
 
 HOST = os.environ.get("NOMI_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NOMI_PORT", "8000"))
@@ -29,3 +30,4 @@ def ensure_dirs():
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ let parakeetUnavailable = false
 
 async function prepareNemotron(onProgress: ProgressHandler) {
   if (!isTauri()) throw new Error('Nemotron is available in the Nomi desktop app.')
-  onProgress('Setting up Nemotron speech recognition. This may take a few minutes the first time…')
+  onProgress('Loading Nemotron from this device. Its model files are kept for future sessions…')
   return invoke<string>('ensure_nemotron_speech')
 }
 
