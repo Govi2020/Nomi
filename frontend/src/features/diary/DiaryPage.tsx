@@ -17,6 +17,7 @@ function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (co
   const [creating, setCreating] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
+  const [showModelPrompt, setShowModelPrompt] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const [previews, setPreviews] = useState<string[]>([])
 
@@ -65,7 +66,13 @@ function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (co
         {previews[index] && <img src={previews[index]} alt={`Preview of ${file.name}`} />}
         <figcaption>{file.name}</figcaption><button type="button" aria-label={`Remove ${file.name}`} disabled={processing} onClick={() => setFiles(current => current.filter((_, item) => item !== index))}>Remove</button>
       </figure>)}</div>}
-      <button className="from-image-primary" type="button" disabled={!files.length || processing} onClick={() => void processImages()}>{processing ? 'Reading images…' : `Read ${files.length || ''} ${files.length === 1 ? 'image' : 'images'}`}</button>
+      <button className="from-image-primary" type="button" disabled={!files.length || processing} onClick={() => trOCRService.isPrepared() ? void processImages() : setShowModelPrompt(true)}>{processing ? 'Reading images…' : `Read ${files.length || ''} ${files.length === 1 ? 'image' : 'images'}`}</button>
+      {processing && <p className="from-image-progress" role="status">{progress}</p>}
+      {showModelPrompt && <div className="from-image-model-prompt" role="alertdialog" aria-labelledby="from-image-model-title" aria-describedby="from-image-model-copy">
+        <b id="from-image-model-title">Download handwriting recognition?</b>
+        <p id="from-image-model-copy">A one-time download is needed to read these images. It will be kept on this device for future entries.</p>
+        <div><button type="button" onClick={() => setShowModelPrompt(false)}>Not now</button><button className="from-image-primary" type="button" onClick={() => { setShowModelPrompt(false); void processImages() }}>Download and continue</button></div>
+      </div>}
     </> : <>
       <p className="from-image-progress" role="status">{progress}</p>
       {texts.map((text, index) => <label className="from-image-text-block" key={index}><span>Text from image {index + 1}</span><textarea value={text} onChange={event => setTexts(current => current.map((value, item) => item === index ? event.target.value : value))} rows={Math.min(12, Math.max(3, text.split('\n').length + 1))} /></label>)}

@@ -1,6 +1,7 @@
 import './onnxRuntime'
 
 const MODEL_ID = 'Xenova/trocr-base-handwritten'
+const MODEL_READY_KEY = `nomi-model-ready:${MODEL_ID}`
 type ProgressHandler = (message: string) => void
 type ModelProgress = { status?: string; progress?: number; file?: string; name?: string }
 type OcrPipeline = (image: HTMLCanvasElement) => Promise<Array<{ generated_text: string }> | { generated_text: string }>
@@ -27,15 +28,26 @@ async function createPipeline(onProgress: ProgressHandler): Promise<OcrPipeline>
   }
 }
 
+function markModelReady() {
+  try { localStorage.setItem(MODEL_READY_KEY, 'true') } catch { /* Storage may be unavailable in a restricted browser context. */ }
+}
+
 function getPipeline(onProgress: ProgressHandler) {
   if (!pipelinePromise) {
-    pipelinePromise = createPipeline(onProgress)
+    pipelinePromise = createPipeline(onProgress).then(recognizer => {
+      markModelReady()
+      return recognizer
+    })
     pipelinePromise.catch(() => { pipelinePromise = null })
   }
   return pipelinePromise
 }
 
 export const trOCRService = {
+  isPrepared() {
+    try { return localStorage.getItem(MODEL_READY_KEY) === 'true' } catch { return false }
+  },
+
   async prepare(onProgress: ProgressHandler) {
     onProgress('Preparing the handwriting model. It downloads once and stays on this device.')
     await getPipeline(onProgress)

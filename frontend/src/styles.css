@@ -5876,6 +5876,10 @@ body,
 .from-image-preview button, .from-image-actions > button:first-child { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
 .from-image-primary { min-height: 38px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--bg); font: inherit; font-size: 11px; cursor: pointer; }
 .from-image-primary:disabled { opacity: .5; cursor: wait; }
+.from-image-model-prompt { margin-top: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.from-image-model-prompt p { margin: 6px 0 12px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.from-image-model-prompt > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.from-image-model-prompt > div > button:first-child { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
 .from-image-progress { color: var(--muted); font-size: 12px; }
 .from-image-text-block { display: grid; gap: 7px; margin: 14px 0; color: var(--muted); font-size: 11px; }
 .from-image-text-block textarea { width: 100%; min-height: 110px; padding: 12px; resize: vertical; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font: 13px/1.6 var(--mono); }
