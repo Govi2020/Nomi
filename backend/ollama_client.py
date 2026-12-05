@@ -1,10 +1,19 @@
 import json
+import asyncio
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from . import config
 
 _client = None
+_ollama_process = None
+_start_lock = asyncio.Lock()
 
 
 def _get_client():
@@ -31,6 +40,77 @@ async def ping():
         return False
 
 
+def _ollama_executable():
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
+            Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Ollama" / "ollama.exe",
+        ]
+        return next((str(path) for path in candidates if path.is_file()), None)
+    return None
+
+
+def is_installed():
+    return _ollama_executable() is not None
+
+
+def is_starting():
+    return _ollama_process is not None and _ollama_process.poll() is None
+
+
+def _can_start_local_ollama():
+    try:
+        host = urlsplit(config.OLLAMA_HOST)
+        return host.scheme in {"http", "https"} and host.hostname in {"127.0.0.1", "localhost", "::1"} and (host.port or 11434) == 11434
+    except ValueError:
+        return False
+
+
+async def ensure_running():
+    """Start the installed local Ollama server on demand and wait briefly for its API."""
+    global _ollama_process
+    if await ping():
+        return True
+    if not _can_start_local_ollama():
+        return False
+
+    async with _start_lock:
+        if await ping():
+            return True
+        if _ollama_process is None or _ollama_process.poll() is not None:
+            executable = _ollama_executable()
+            if not executable:
+                return False
+            environment = os.environ.copy()
+            host = urlsplit(config.OLLAMA_HOST)
+            environment["OLLAMA_HOST"] = f"{host.hostname}:{host.port or 11434}"
+            options = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "env": environment,
+            }
+            if sys.platform == "win32":
+                options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                _ollama_process = subprocess.Popen([executable, "serve"], **options)
+            except OSError:
+                _ollama_process = None
+                return False
+
+        for _ in range(90):
+            if await ping():
+                return True
+            if _ollama_process is None or _ollama_process.poll() is not None:
+                _ollama_process = None
+                return False
+            await asyncio.sleep(0.5)
+        return await ping()
+
+
 async def list_models():
     try:
         response = await _get_client().get("/api/tags")
@@ -40,12 +120,29 @@ async def list_models():
         raise RuntimeError(f"Could not reach Ollama ({config.OLLAMA_HOST}). Is it running? ({exc})") from exc
 
 
+
+async def pull_model(name):
+    """Yield Ollama's newline-delimited pull progress without buffering the download."""
+    client = _get_client()
+    async with client.stream("POST", "/api/pull", json={"model": name, "stream": True}, timeout=None) as response:
+        if response.status_code >= 400:
+            detail = (await response.aread()).decode("utf-8", errors="replace")[:500]
+            raise RuntimeError(f"Ollama pull failed ({response.status_code}): {detail}")
+        async for line in response.aiter_lines():
+            if line:
+                yield line
+
 def _model_available(installed, name):
-    names = [item.get("name", "") if isinstance(item, dict) else str(item) for item in installed]
-    if name in names:
-        return True
-    base = name.split(":", 1)[0]
-    return any(candidate.split(":", 1)[0] == base for candidate in names)
+    def canonical(model_name):
+        model_name = model_name.strip()
+        return model_name if ":" in model_name else f"{model_name}:latest"
+
+    requested = canonical(name)
+    names = [
+        item.get("name", "") if isinstance(item, dict) else str(item)
+        for item in installed
+    ]
+    return any(canonical(candidate) == requested for candidate in names if candidate)
 
 
 def _raise_for_response(response, model=None):

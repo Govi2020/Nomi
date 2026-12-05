@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArtificialIntelligence, AudioLines, CalendarDays, Check, HelpCircle as CircleHelp, Compass, Feather, Home, LockKeyhole, Menu, Settings as Settings2, Users } from './components/icons'
 import { gsap } from 'gsap'
-import type { DiaryEntry, Memory, Page } from './types'
+import type { DiaryEntry, Memory, Page, Source } from './types'
 import { memoryService } from './services/memoryService'
 import { aiService } from './services/aiService'
-import type { AskChat, AskMode, AskTurn } from './services/aiService'
+import type { AskChat, AskMode, AskTurn, StoredAskTurn } from './services/aiService'
 import { AskPage } from './features/ask/AskPage'
 import { DiaryPage } from './features/diary/DiaryPage'
 import { HomePage } from './features/home/HomePage'
@@ -14,13 +14,27 @@ import { TimelinePage } from './features/timeline/TimelinePage'
 import { SupportPage } from './features/support/SupportPage'
 import { TalkToMePage } from './features/talk/TalkToMePage'
 import { NavButton } from './components/navigation/NavButton'
+import { AiReadinessCard } from './components/AiReadinessCard'
+import { OnboardingScreen } from './components/OnboardingScreen'
+import { ModelProgressBar, progressValueFrom } from './components/ModelProgressBar'
 import { loadUserPreferences, type UserPreferences } from './services/userPreferences'
+import { preloadKokoro } from './services/kokoroTtsService'
+import { talkTranscriptionService } from './services/talkTranscriptionService'
 import { colorThemes, getColorTheme, type ThemeId } from './theme'
 
 const primary: { label: Page; icon: typeof Home }[] = [
   { label: 'Home', icon: Home }, { label: 'Diary', icon: Feather }, { label: 'Talk to Me', icon: AudioLines }, { label: 'Ask AI', icon: ArtificialIntelligence }, { label: 'Timeline', icon: CalendarDays }, { label: 'Insights', icon: Compass },
 ]
 const secondary: { label: Page; icon: typeof Home }[] = [{ label: 'People', icon: Users }, { label: 'Tasks', icon: Check }]
+
+const mapAskSources = (sources: StoredAskTurn['sources']): Source[] => sources.map(source => ({
+  kind: 'Diary entry',
+  date: source.date,
+  id: String(source.id),
+  title: source.title,
+  snippet: source.snippet,
+  matchMethod: source.match_method,
+}))
 
 export default function App() {
   const [page, setPage] = useState<Page>('Home')
@@ -35,6 +49,13 @@ export default function App() {
     return colorThemes.some(option => option.id === savedTheme) ? savedTheme as ThemeId : 'dark'
   })
   const [preferences, setPreferences] = useState<UserPreferences>(loadUserPreferences)
+  const [aiReady, setAiReady] = useState(false)
+  const [aiSetupStatus, setAiSetupStatus] = useState('')
+  const [aiSetupProgress, setAiSetupProgress] = useState<number | null>(null)
+  const [aiSetupActive, setAiSetupActive] = useState(false)
+  const [voiceSetupStatus, setVoiceSetupStatus] = useState('')
+  const [voiceSetupProgress, setVoiceSetupProgress] = useState<number | null>(null)
+  const [voiceSetupFailed, setVoiceSetupFailed] = useState(false)
   const [query, setQuery] = useState('')
   const [askTurns, setAskTurns] = useState<AskTurn[]>(() => {
     try { return JSON.parse(window.localStorage.getItem('memory-ask-history') ?? '[]') as AskTurn[] } catch { return [] }
@@ -107,6 +128,47 @@ export default function App() {
     }).finally(() => setDiaryLoading(false))
   }, [])
   useEffect(() => {
+    let active = true
+    let clearStatusTimer: number | undefined
+    setVoiceSetupFailed(false)
+    const reportProgress = (message: string) => {
+      if (!active) return
+      setVoiceSetupStatus(message)
+      setVoiceSetupProgress(progressValueFrom(message))
+    }
+    void (async () => {
+      const errors: string[] = []
+      try {
+        await talkTranscriptionService.prepare(reportProgress, preferences.speechToTextModel)
+      } catch (error) {
+        errors.push(`Speech recognition: ${error instanceof Error ? error.message : 'could not be prepared'}`)
+      }
+      if (preferences.voiceReplies) {
+        try {
+          await preloadKokoro(reportProgress)
+        } catch (error) {
+          errors.push(`Voice replies: ${error instanceof Error ? error.message : 'could not be prepared'}`)
+        }
+      }
+      if (!active) return
+      if (errors.length) {
+        setVoiceSetupStatus(`Voice setup needs attention: ${errors.join(' · ')}`)
+        setVoiceSetupProgress(null)
+        setVoiceSetupFailed(true)
+      }
+      else {
+        setVoiceSetupStatus(preferences.voiceReplies ? 'Voice tools are ready.' : 'Speech recognition is ready.')
+        setVoiceSetupProgress(100)
+        setVoiceSetupFailed(false)
+        clearStatusTimer = window.setTimeout(() => { setVoiceSetupStatus(''); setVoiceSetupProgress(null) }, 6000)
+      }
+    })()
+    return () => {
+      active = false
+      if (clearStatusTimer !== undefined) window.clearTimeout(clearStatusTimer)
+    }
+  }, [preferences.speechToTextModel, preferences.voiceReplies])
+  useEffect(() => {
     let mounted = true
     void aiService.getChats().then(async chats => {
       if (!mounted) return
@@ -121,7 +183,7 @@ export default function App() {
             question,
             answer,
             mode: turnMode,
-            sources: sources.map(source => ({ kind: 'Diary entry', date: source.date, id: String(source.id) })),
+            sources: mapAskSources(sources),
           })))
           setMode(conversation.turns.at(-1)?.mode ?? 'Recall')
           setAskChatError('')
@@ -144,7 +206,7 @@ export default function App() {
               question,
               answer,
               mode: turnMode,
-              sources: sources.map(source => ({ kind: 'Diary entry', date: source.date, id: String(source.id) })),
+              sources: mapAskSources(sources),
             })))
             setMode(conversation.turns.at(-1)?.mode ?? 'Recall')
           } else {
@@ -303,11 +365,13 @@ export default function App() {
       <div className="sidebar-bottom"><button className={`nav-button ${page === 'Settings' ? 'active' : ''}`} onClick={() => navigate('Settings')} aria-label="Settings" aria-current={page === 'Settings' ? 'page' : undefined} title="Settings"><Settings2 size={17} /><span className="nav-button-label">Settings</span></button></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
-    <main ref={mainAreaRef} className="main-area"><header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button><span className="crumb-dot" /><span>{page === 'Home' ? 'A quieter way to remember' : page}</span></div><div className="topbar-right"><span className="date-today">{new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(now).toUpperCase()}</span><button className="help-button" aria-label="About Memory" onClick={() => setToast('Memory helps you capture moments and find them again.')}><CircleHelp size={17} /></button></div></header>
+    <main ref={mainAreaRef} className="main-area"><header className="topbar"><div className="topbar-left"><button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button><span className="crumb-dot" /><span>{page}</span>{page !== 'Settings' && <AiReadinessCard gentle onStatusChange={setAiReady} onOpenSettings={() => navigate('Settings')} />}</div><div className="topbar-right"><span className="date-today">{new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(now).toUpperCase()}</span><button className="help-button" aria-label="About Memory" onClick={() => setToast('Memory helps you capture moments and find them again.')}><CircleHelp size={17} /></button></div></header>
+      {voiceSetupStatus && <div className={`model-setup-alert${voiceSetupFailed ? ' is-error' : ''}`} role={voiceSetupFailed ? 'alert' : 'status'} aria-live="polite"><div><strong>{voiceSetupFailed ? 'Voice setup needs attention' : voiceSetupProgress === 100 ? 'Voice setup complete' : 'Preparing local voice tools'}</strong><p>{voiceSetupStatus}</p></div><ModelProgressBar label="Local voice model setup progress" value={voiceSetupFailed ? 0 : voiceSetupProgress} />{voiceSetupFailed && <button type="button" onClick={() => navigate('Settings')}>Settings</button>}</div>}
+      {page === 'Settings' && <AiReadinessCard gentle={false} onStatusChange={setAiReady} onOpenSettings={() => navigate('Settings')} onSetupProgress={(message, percent, active) => { setAiSetupStatus(message); setAiSetupProgress(percent); setAiSetupActive(active) }} />}
       {page === 'Home' && <HomePage now={now} diary={diary} onNavigate={navigate} onNewEntry={() => { const date = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(new Date()); navigate('Diary'); setSelectedDiary({ id: 'new', date, title: '', content: '', mood: preferences.defaultMood, energy: preferences.defaultEnergy, topics: [], people: [], memoryIds: [] }) }} memories={memories} onOpenMemory={setSelectedMemory} onOpenDiary={entry => { navigate('Diary'); setSelectedDiary(entry) }} />}
-      {page === 'Diary' && <DiaryPage diary={diary} selected={selectedDiary} onSelect={setSelectedDiary} onSave={saveDiaryEntry} loadError={diaryLoadError} defaultMood={preferences.defaultMood} defaultEnergy={preferences.defaultEnergy} spellCheck={preferences.spellCheck} editorTextSize={preferences.editorTextSize} onDelete={deleteDiaryEntry} />}
-      {page === 'Talk to Me' && <TalkToMePage voiceReplies={preferences.voiceReplies} speechRate={preferences.speechRate} onVoiceRepliesChange={voiceReplies => updatePreferences({ voiceReplies })} />}
-      {page === 'Ask AI' && <AskPage query={query} setQuery={setQuery} onAsk={ask} turns={askTurns} chats={askChats} selectedChatId={selectedAskChatId} chatsLoading={askChatsLoading} chatError={askChatError} onSelectChat={selectAskChat} onNewChat={createAskChat} asking={asking} mode={mode} setMode={setMode} contextOpen={contextOpen} setContextOpen={setContextOpen} onOpenSource={source => { if (source.kind === 'Memory') { const found = memories.find(item => item.id === source.id); if (found) setSelectedMemory(found) } else if (source.kind === 'Diary entry') { setSelectedDiary(diary.find(entry => entry.id === source.id) ?? diary[0]); setPage('Diary') } else setPage('Timeline') }} />}
+      {page === 'Diary' && <DiaryPage diary={diary} selected={selectedDiary} onSelect={setSelectedDiary} onSave={saveDiaryEntry} loadError={diaryLoadError} defaultMood={preferences.defaultMood} defaultEnergy={preferences.defaultEnergy} spellCheck={preferences.spellCheck} editorTextSize={preferences.editorTextSize} useMemoryForDigDeeper={preferences.useMemoryForDigDeeper} autoGenerateMood={preferences.autoGenerateMood} onDelete={deleteDiaryEntry} />}
+      {page === 'Talk to Me' && <TalkToMePage voiceReplies={preferences.voiceReplies} speechRate={preferences.speechRate} autoJournalTalk={preferences.autoJournalTalk} speechToTextModel={preferences.speechToTextModel} aiReady={aiReady} aiSetupStatus={aiSetupStatus} aiSetupProgress={aiSetupProgress} aiSetupActive={aiSetupActive} voiceSetupStatus={voiceSetupStatus} voiceSetupProgress={voiceSetupProgress} voiceSetupFailed={voiceSetupFailed} onOpenSettings={() => navigate('Settings')} onVoiceRepliesChange={voiceReplies => updatePreferences({ voiceReplies })} />}
+      {page === 'Ask AI' && <AskPage query={query} setQuery={setQuery} onAsk={ask} turns={askTurns} chats={askChats} selectedChatId={selectedAskChatId} chatsLoading={askChatsLoading} chatError={askChatError} onSelectChat={selectAskChat} onNewChat={createAskChat} asking={asking} aiReady={aiReady} aiSetupStatus={aiSetupStatus} aiSetupProgress={aiSetupProgress} aiSetupActive={aiSetupActive} onOpenSettings={() => navigate('Settings')} mode={mode} setMode={setMode} contextOpen={contextOpen} setContextOpen={setContextOpen} onOpenSource={source => { if (source.kind === 'Memory') { const found = memories.find(item => item.id === source.id); if (found) setSelectedMemory(found) } else if (source.kind === 'Diary entry') void openInsightEntry(source.id); else setPage('Timeline') }} />}
       {page === 'Timeline' && <TimelinePage entries={diary} loading={diaryLoading} loadError={diaryLoadError} onOpenEntry={id => { const entry = diary.find(item => item.id === id); if (entry) { setSelectedDiary(entry); setPage('Diary') } }} />}
       {page === 'Insights' && <InsightsPage diary={diary} onOpenEntry={openInsightEntry} />}
       {['People', 'Tasks', 'Settings'].includes(page) && <SupportPage page={page} theme={theme} onThemeChange={setTheme} preferences={preferences} onPreferenceChange={updatePreferences} diaryCount={diary.length} onExportDiary={exportDiary} onDeleteDiary={deleteDiary} />}
@@ -315,5 +379,6 @@ export default function App() {
       <footer className="app-footer"><span>Memory is a place to return to yourself.</span><span><LockKeyhole size={12} /> Your moments stay yours</span></footer>
     </main>
     {toast && <div className="toast" role="status">{toast}</div>}
+    {!preferences.onboardingComplete && <OnboardingScreen voiceSetupStatus={voiceSetupStatus} voiceSetupProgress={voiceSetupProgress} onAiReadyChange={setAiReady} onFinish={() => updatePreferences({ onboardingComplete: true })} />}
   </div>
 }

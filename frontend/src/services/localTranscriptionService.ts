@@ -1,4 +1,5 @@
 import { sanitizeTranscribedText } from '../features/diary/transcript'
+import './onnxRuntime'
 
 const MODEL_ID = 'Xenova/whisper-tiny.en'
 const TARGET_SAMPLE_RATE = 16_000
@@ -9,6 +10,7 @@ type ModelProgress = { status?: string; progress?: number; file?: string; name?:
 type ProgressHandler = (message: string) => void
 
 let pipelinePromise: Promise<AsrPipeline> | null = null
+let cpuPipelinePromise: Promise<AsrPipeline> | null = null
 
 function progressMessage(progress: ModelProgress) {
   if (typeof progress.progress === 'number') return `Downloading local Whisper model: ${Math.round(progress.progress)}%`
@@ -19,6 +21,20 @@ function progressMessage(progress: ModelProgress) {
 async function createPipeline(onProgress: ProgressHandler): Promise<AsrPipeline> {
   const { pipeline } = await import('@huggingface/transformers')
   const progress_callback = (progress: ModelProgress) => onProgress(progressMessage(progress))
+  const getCpuPipeline = () => {
+    if (!cpuPipelinePromise) {
+      cpuPipelinePromise = pipeline('automatic-speech-recognition', MODEL_ID, {
+        device: 'wasm',
+        dtype: 'q8',
+        progress_callback,
+      }).then(cpuPipeline => async (audio, options) => {
+        const result = await cpuPipeline(audio, options)
+        return Array.isArray(result) ? result.map(part => part.text).join(' ') : result.text
+      })
+      cpuPipelinePromise.catch(() => { cpuPipelinePromise = null })
+    }
+    return cpuPipelinePromise
+  }
 
   if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
     try {
@@ -28,23 +44,20 @@ async function createPipeline(onProgress: ProgressHandler): Promise<AsrPipeline>
         progress_callback,
       })
       return async (audio, options) => {
-        const result = await webgpuPipeline(audio, options)
-        return Array.isArray(result) ? result.map(part => part.text).join(' ') : result.text
+        try {
+          const result = await webgpuPipeline(audio, options)
+          return Array.isArray(result) ? result.map(part => part.text).join(' ') : result.text
+        } catch {
+          onProgress('WebGPU is unavailable; retrying with the CPU Whisper model...')
+          return (await getCpuPipeline())(audio, options)
+        }
       }
     } catch {
       onProgress('WebGPU is unavailable; preparing the CPU Whisper model...')
     }
   }
 
-  const cpuPipeline = await pipeline('automatic-speech-recognition', MODEL_ID, {
-    device: 'wasm',
-    dtype: 'q8',
-    progress_callback,
-  })
-  return async (audio, options) => {
-    const result = await cpuPipeline(audio, options)
-    return Array.isArray(result) ? result.map(part => part.text).join(' ') : result.text
-  }
+  return getCpuPipeline()
 }
 
 function getPipeline(onProgress: ProgressHandler) {

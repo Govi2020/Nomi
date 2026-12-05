@@ -2,7 +2,7 @@ import type { AIResponse } from '../types'
 import { apiClient } from './apiClient'
 
 export type WritingFeedbackAction = 'dig_deeper' | 'get_perspective'
-export type AskMode = 'Recall' | 'Reflect' | 'Plan' | 'Search' | 'General'
+export type AskMode = 'Recall' | 'Reflect' | 'Plan' | 'Search' | 'Search raw' | 'General'
 export type AskTurn = { question: string; answer: string; mode: AskMode; sources: AIResponse['sources']; error?: boolean }
 
 export interface AskChat {
@@ -17,7 +17,7 @@ export interface StoredAskTurn {
   question: string
   answer: string
   mode: AskMode
-  sources: { id: number | string; date: string }[]
+  sources: { id: number | string; date: string; title?: string; snippet?: string; match_method?: string }[]
   created_at: string
 }
 
@@ -27,8 +27,12 @@ export interface AskConversation {
 }
 
 export const aiService = {
-  async getWritingFeedback(action: WritingFeedbackAction, entry: { title: string; content: string }): Promise<string> {
-    const result = await apiClient.post<{ feedback: string }>('/api/ai/feedback', { action, ...entry })
+  async generateMoodVariables(entry: { title: string; content: string }): Promise<{ mood: string; energy: string; moodScore: number }> {
+    const result = await apiClient.post<{ mood: string; energy: string; mood_score: number }>('/api/ai/mood-variables', entry)
+    return { mood: result.mood, energy: result.energy, moodScore: result.mood_score }
+  },
+  async getWritingFeedback(action: WritingFeedbackAction, entry: { title: string; content: string }, useMemory = false): Promise<string> {
+    const result = await apiClient.post<{ feedback: string }>('/api/ai/feedback', { action, ...entry, use_memory: useMemory })
     if (typeof result.feedback !== 'string' || !result.feedback.trim()) throw new Error('The feedback response was empty.')
     return result.feedback
   },
@@ -41,7 +45,7 @@ export const aiService = {
         question,
         answer,
         mode,
-        sources: sources.map(({ id, date }) => ({ id, date })),
+        sources: sources.map(({ id, date, title, snippet, matchMethod }) => ({ id, date, title, snippet, match_method: matchMethod })),
       })),
     })
   },
@@ -49,7 +53,7 @@ export const aiService = {
     return apiClient.get<AskConversation>(`/api/ask/chats/${id}`)
   },
   async ask(question: string, mode: AskMode, history: AskTurn[], conversationId?: string): Promise<AIResponse> {
-    const result = await apiClient.post<{ answer: string; sources: { id: number | string; date: string }[] }>('/api/chat', {
+    const result = await apiClient.post<{ answer: string; sources: { id: number | string; date: string; title?: string; snippet?: string; match_method?: string }[] }>('/api/chat', {
       question,
       mode,
       conversation_id: conversationId,
@@ -60,7 +64,7 @@ export const aiService = {
     })
     return {
       answer: result.answer,
-      sources: (result.sources ?? []).map(source => ({ kind: 'Diary entry', date: source.date, id: String(source.id) })),
+      sources: (result.sources ?? []).map(source => ({ kind: 'Diary entry', date: source.date, id: String(source.id), title: source.title, snippet: source.snippet, matchMethod: source.match_method })),
     }
   },
 }

@@ -23,6 +23,14 @@
     font: 15px var(--serif)
 }
 
+.talk-heading .talk-language-note {
+    margin-top: 5px;
+    color: var(--quiet);
+    font: inherit;
+    font-size: 10px;
+    line-height: 1.4;
+}
+
 .talk-presence {
     width: 150px;
     aspect-ratio: 1;

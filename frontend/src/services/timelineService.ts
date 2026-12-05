@@ -1,6 +1,6 @@
 import { apiClient } from './apiClient'
 
-export type ReviewPeriod = 'month' | 'year'
+export type ReviewPeriod = 'month' | 'year' | 'custom'
 
 export interface TimelineReviewHighlight {
   id: string
@@ -19,8 +19,12 @@ export interface TimelineReview {
 }
 
 export const timelineService = {
-  getReview(period: ReviewPeriod, on: string) {
+  getReview(period: ReviewPeriod, on: string, start?: string, end?: string) {
     const params = new URLSearchParams({ period, on })
+    if (start && end) {
+      params.set('start', start)
+      params.set('end', end)
+    }
     return apiClient.get<TimelineReview>(`/api/timeline/review?${params}`, AbortSignal.timeout(180_000))
   },
 }

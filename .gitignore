@@ -2,6 +2,7 @@ node_modules/
 dist/
 .vite/
 /src-tauri/target/
+/src-tauri/binaries/
 /src-tauri/gen/schemas/
 /build/
 
@@ -39,3 +40,9 @@ env/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Agent instruction prompts kept locally
+/MASTER_PROMPT_*.md
+/NOMI_TAURI_MASTER_PROMPT.md
+/prompt.md
+/.kilo/

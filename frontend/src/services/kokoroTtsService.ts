@@ -1,37 +1,59 @@
-const MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX'
-const DEFAULT_VOICE = 'af_bella'
 type ProgressHandler = (message: string) => void
+type WorkerReply = { id: number; type: 'progress'; message: string }
+  | { id: number; type: 'audio'; audio: ArrayBuffer; mimeType: string }
+  | { id: number; type: 'ready' }
+  | { id: number; type: 'error'; message: string }
 
-type KokoroModel = import('kokoro-js').KokoroTTS
-let modelPromise: Promise<KokoroModel> | null = null
+let speechWorker: Worker | null = null
+let nextRequestId = 0
+const pendingRequests = new Map<number, { resolve: (value: Blob | void) => void; reject: (error: Error) => void; onProgress: ProgressHandler }>()
 
-function getModel(onProgress: ProgressHandler) {
-  if (!modelPromise) {
-    modelPromise = import('kokoro-js').then(({ KokoroTTS }) => KokoroTTS.from_pretrained(MODEL_ID, {
-      dtype: 'q8',
-      device: 'wasm',
-      progress_callback: progress => {
-        if (progress.status === 'progress') {
-          onProgress(`Downloading Kokoro voice model: ${Math.round(progress.progress)}%`)
-        } else if (progress.status === 'initiate') {
-          onProgress(`Preparing Kokoro voice model: ${progress.file}`)
-        } else if (progress.status === 'ready') {
-          onProgress('Kokoro voice model is ready.')
-        }
-      },
-    }))
-    modelPromise.catch(() => { modelPromise = null })
+function getWorker() {
+  if (speechWorker) return speechWorker
+  const worker = new Worker(new URL('./kokoroSpeechWorker.ts', import.meta.url), { type: 'module' })
+  worker.onmessage = (event: MessageEvent<WorkerReply>) => {
+    const message = event.data
+    const pending = pendingRequests.get(message.id)
+    if (!pending) return
+    if (message.type === 'progress') {
+      pending.onProgress(message.message)
+    } else if (message.type === 'audio') {
+      pendingRequests.delete(message.id)
+      pending.resolve(new Blob([message.audio], { type: message.mimeType }))
+    } else if (message.type === 'ready') {
+      pendingRequests.delete(message.id)
+      pending.resolve()
+    } else {
+      pendingRequests.delete(message.id)
+      pending.reject(new Error(message.message))
+    }
   }
-  return modelPromise
+  worker.onerror = event => {
+    const error = new Error(event.message || 'Kokoro voice generation stopped unexpectedly.')
+    for (const pending of pendingRequests.values()) pending.reject(error)
+    pendingRequests.clear()
+    worker.terminate()
+    if (speechWorker === worker) speechWorker = null
+  }
+  speechWorker = worker
+  return worker
+}
+
+function request(type: 'preload' | 'generate', onProgress: ProgressHandler, text?: string, speed?: number) {
+  const id = ++nextRequestId
+  return new Promise<Blob | void>((resolve, reject) => {
+    pendingRequests.set(id, { resolve, reject, onProgress })
+    getWorker().postMessage({ id, type, text, speed })
+  })
 }
 
 export async function preloadKokoro(onProgress: ProgressHandler) {
-  await getModel(onProgress)
+  await request('preload', onProgress)
 }
 
 export async function generateKokoroSpeech(text: string, speed: number, onProgress: ProgressHandler) {
   onProgress('Preparing a spoken reply with Kokoro...')
-  const model = await getModel(onProgress)
-  const audio = await model.generate(text, { voice: DEFAULT_VOICE, speed })
-  return audio.toBlob()
+  const audio = await request('generate', onProgress, text, speed)
+  if (!(audio instanceof Blob)) throw new Error('Kokoro did not return an audio reply.')
+  return audio
 }

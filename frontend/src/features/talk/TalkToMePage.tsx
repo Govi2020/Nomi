@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioLines, Mic, RotateCcw, VolumeHigh as Volume2, VolumeMute as VolumeX } from '../../components/icons'
-import { talkTranscriptionService } from '../../services/talkTranscriptionService'
-import { generateKokoroSpeech, preloadKokoro } from '../../services/kokoroTtsService'
+import { talkTranscriptionService, type SpeechToTextModel } from '../../services/talkTranscriptionService'
+import { generateKokoroSpeech } from '../../services/kokoroTtsService'
 import { streamTalk, type TalkMessage } from '../../services/talkService'
 import { WordReveal } from '../../components/WordReveal'
+import { AiUnavailableNotice } from '../../components/AiUnavailableNotice'
 import './TalkToMePage.css'
 
 type Phase = 'idle' | 'loading' | 'listening' | 'recording' | 'transcribing' | 'thinking' | 'speaking' | 'error'
@@ -35,7 +36,7 @@ function concatenateFrames(frames: Float32Array[], startSample = 0, endSample?: 
   return audio
 }
 
-function extractSentences(buffer: string) {
+function extractSpeechChunks(buffer: string, flush = false) {
   const sentences: string[] = []
   let remaining = buffer
   let match = remaining.match(/^(.+?[.!?…])(?:\s+|$)/s)
@@ -44,14 +45,26 @@ function extractSentences(buffer: string) {
     remaining = remaining.slice(match[0].length)
     match = remaining.match(/^(.+?[.!?…])(?:\s+|$)/s)
   }
-  if (remaining.length > 220) {
-    const split = remaining.lastIndexOf(' ', 200)
-    if (split > 60) {
-      sentences.push(remaining.slice(0, split).trim())
-      remaining = remaining.slice(split + 1)
+
+  const chunks: string[] = []
+  let group: string[] = []
+  for (const sentence of sentences) {
+    group.push(sentence)
+    // Two sentences per clip keeps the handoff smooth while getting the first
+    // part of a reply spoken before the model finishes generating everything.
+    if (group.length >= 2 || group.join(' ').length >= 260) {
+      chunks.push(group.join(' '))
+      group = []
     }
   }
-  return { sentences, remaining }
+  if (flush) {
+    if (group.length) chunks.push(group.join(' '))
+    if (remaining.trim()) chunks.push(remaining.trim())
+    remaining = ''
+  } else if (group.length) {
+    remaining = `${group.join(' ')}${remaining ? ` ${remaining}` : ''}`
+  }
+  return { chunks, remaining }
 }
 
 function mergeTranscript(current: string, next: string) {
@@ -104,13 +117,25 @@ function isLikelySpeechEcho(recognized: string, spoken: string) {
   return spokenText.includes(phrase) || phrase.includes(spokenText)
 }
 
-export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }: { voiceReplies: boolean; speechRate: number; onVoiceRepliesChange: (enabled: boolean) => void }) {
+function microphoneErrorMessage(error: unknown) {
+  const name = error instanceof DOMException ? error.name : ''
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Allow microphone access in your browser or Windows privacy settings to talk.'
+  if (name === 'NotFoundError') return 'No microphone was found. Connect a microphone and try again.'
+  if (name === 'NotReadableError') return 'Your microphone is being used by another app. Close it there and try again.'
+  if (name === 'OverconstrainedError') return 'The microphone does not support the requested audio settings.'
+  if (name === 'AbortError') return 'Microphone access was interrupted. Please try again.'
+  return error instanceof Error ? error.message : 'Could not start the microphone.'
+}
+
+export function TalkToMePage({ voiceReplies, speechRate, autoJournalTalk, speechToTextModel, aiReady, aiSetupStatus, aiSetupProgress, aiSetupActive, voiceSetupStatus, voiceSetupProgress, voiceSetupFailed, onOpenSettings, onVoiceRepliesChange }: { voiceReplies: boolean; speechRate: number; autoJournalTalk: boolean; speechToTextModel: SpeechToTextModel; aiReady: boolean; aiSetupStatus: string; aiSetupProgress: number | null; aiSetupActive: boolean; voiceSetupStatus: string; voiceSetupProgress: number | null; voiceSetupFailed: boolean; onOpenSettings: () => void; onVoiceRepliesChange: (enabled: boolean) => void }) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [phase, setPhase] = useState<Phase>('idle')
   const [status, setStatus] = useState('Preparing your voice space...')
   const [liveDraft, setLiveDraft] = useState('')
   const [voiceEnabled, setVoiceEnabled] = useState(voiceReplies)
   const [modelReady, setModelReady] = useState(false)
+  const [showAiNotice, setShowAiNotice] = useState(false)
+  const [showVoiceNotice, setShowVoiceNotice] = useState(false)
   const [pushHeld, setPushHeld] = useState(false)
   const streamRef = useRef<MediaStream | null>(null)
   const contextRef = useRef<AudioContext | null>(null)
@@ -136,12 +161,13 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
   const speechFramesRef = useRef(0)
   const finalizingRef = useRef(false)
   const turnsRef = useRef<Turn[]>([])
+  const sessionIdRef = useRef(crypto.randomUUID())
   const nextIdRef = useRef(0)
   const controllerRef = useRef<AbortController | null>(null)
   const assistantIdRef = useRef<number | null>(null)
   const responseIdRef = useRef(0)
   const responseDoneRef = useRef(false)
-  const speechQueueRef = useRef<string[]>([])
+  const speechQueueRef = useRef<Array<{ audio: Promise<Blob> }>>([])
   const speechPendingRef = useRef('')
   const speechPlaybackIdRef = useRef(0)
   const speechAudioRef = useRef<HTMLAudioElement | null>(null)
@@ -179,18 +205,17 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
 
   useEffect(() => {
     let active = true
-    updatePhase('loading', 'Preparing local Whisper in this browser...')
+    setModelReady(false)
+    updatePhase('loading', `Preparing local ${speechToTextModel === 'parakeet-ctc' ? 'Parakeet' : speechToTextModel === 'nemotron' ? 'Nemotron' : 'Whisper'}…`)
     void talkTranscriptionService.prepare(message => {
       if (active) setStatus(message)
-    }).then(() => {
+    }, speechToTextModel).then(() => {
       if (!active) return
       setModelReady(true)
-      if (phaseRef.current === 'loading') updatePhase('idle', 'Local Whisper is ready. Talk whenever you like.')
+      if (phaseRef.current === 'loading') updatePhase('idle', 'Speech recognition is ready. Talk whenever you like.')
     }).catch(error => {
       if (active) {
-        updatePhase('error', error instanceof Error
-          ? `Local Whisper is unavailable: ${error.message}`
-          : 'Local Whisper is unavailable.')
+        updatePhase('error', error instanceof Error ? error.message : 'Speech recognition is unavailable.')
       }
     })
     return () => {
@@ -205,22 +230,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
       streamRef.current?.getTracks().forEach(track => track.stop())
       void contextRef.current?.close()
     }
-  }, [])
-
-  useEffect(() => {
-    if (!voiceReplies) return
-    let active = true
-    void preloadKokoro(message => {
-      if (active) setStatus(message)
-    }).catch(error => {
-      if (active) setStatus(error instanceof Error
-        ? `Kokoro TTS is unavailable: ${error.message}`
-        : 'Kokoro TTS is unavailable.')
-    })
-    return () => {
-      active = false
-    }
-  }, [voiceReplies])
+  }, [speechToTextModel])
 
   useEffect(() => {
     turnsRef.current = turns
@@ -263,8 +273,8 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
 
   const speakNext = (responseId: number, playbackId = speechPlaybackIdRef.current) => {
     if (responseId !== responseIdRef.current || playbackId !== speechPlaybackIdRef.current || speakingRef.current) return
-    const text = speechQueueRef.current.shift()
-    if (!text) {
+    const segment = speechQueueRef.current.shift()
+    if (!segment) {
       if (responseDoneRef.current) {
         preRollRef.current = []
         updateReadyPhase()
@@ -273,13 +283,13 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     }
     speakingRef.current = true
     updatePhase('speaking', 'Preparing my voice...')
-    void generateKokoroSpeech(text, speechRateRef.current, message => setStatus(message)).then(blob => {
+    void segment.audio.then(blob => {
       if (responseId !== responseIdRef.current || playbackId !== speechPlaybackIdRef.current) return
       const objectUrl = URL.createObjectURL(blob)
       const audio = new Audio(objectUrl)
       speechAudioRef.current = audio
       speechObjectUrlRef.current = objectUrl
-      speakingTextRef.current = text
+      speakingTextRef.current = ''
       audio.onended = () => {
         if (audio !== speechAudioRef.current) return
         stopSpeechPlayback()
@@ -327,19 +337,34 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     })
   }
 
-  const enqueueSpeech = (text: string, responseId: number) => {
+  const enqueueSpeech = (text: string, responseId: number, flush = false) => {
     if (!voiceEnabledRef.current || speechFailedRef.current) return
     speechPendingRef.current += text
-    const parsed = extractSentences(speechPendingRef.current)
+    const parsed = extractSpeechChunks(speechPendingRef.current, flush)
     speechPendingRef.current = parsed.remaining
-    speechQueueRef.current.push(...parsed.sentences)
+    for (const chunk of parsed.chunks) {
+      const audio = generateKokoroSpeech(chunk, speechRateRef.current, message => setStatus(message))
+      // Speech generation may finish before the current audio clip ends.
+      // Attach a handler immediately so early failures don't become unhandled.
+      void audio.catch(() => undefined)
+      speechQueueRef.current.push({
+        audio,
+      })
+    }
     speakNext(responseId)
   }
 
   const respondToTurn = async (userText: string) => {
-    const userTurn: Turn = { id: ++nextIdRef.current, role: 'user', content: userText, complete: true }
-    const assistantTurn: Turn = { id: ++nextIdRef.current, role: 'assistant', content: '' }
-    const priorTurns = turnsRef.current.filter(turn => turn.complete).slice(-10)
+    if (!aiReady) {
+      setShowAiNotice(true)
+      updateReadyPhase()
+      return
+    }
+    const now = new Date()
+    const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const userTurn: Turn = { id: ++nextIdRef.current, role: 'user', content: userText, local_date: localDate, complete: true }
+    const assistantTurn: Turn = { id: ++nextIdRef.current, role: 'assistant', content: '', local_date: localDate }
+    const priorTurns = turnsRef.current.filter(turn => turn.complete)
     const nextTurns = [...priorTurns, userTurn, assistantTurn]
     turnsRef.current = nextTurns
     setTurns(nextTurns)
@@ -355,7 +380,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
 
     try {
       await streamTalk(
-        nextTurns.filter(turn => turn.complete || turn.id === userTurn.id).map(({ role, content }) => ({ role, content })),
+        nextTurns.filter(turn => turn.complete || turn.id === userTurn.id).map(({ role, content, local_date }) => ({ role, content, local_date })),
         event => {
           if (responseId !== responseIdRef.current) return
           if (event.type === 'meta') {
@@ -371,11 +396,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
           } else if (event.type === 'done') {
             const current = turnsRef.current.find(turn => turn.id === assistantTurn.id)
             if (current) setTurnText(assistantTurn.id, current.content, { complete: true })
-            if (speechPendingRef.current.trim()) {
-              speechQueueRef.current.push(speechPendingRef.current.trim())
-              speechPendingRef.current = ''
-              speakNext(responseId)
-            }
+            enqueueSpeech('', responseId, true)
             responseDoneRef.current = true
             if (!speakingRef.current && !speechQueueRef.current.length && !speechFailedRef.current) {
               preRollRef.current = []
@@ -389,6 +410,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
           }
         },
         controller.signal,
+        { autoJournal: autoJournalTalk, localDate, sessionId: sessionIdRef.current },
       )
     } catch (error) {
       if (controller.signal.aborted) return
@@ -408,7 +430,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     if (audio.length < sampleRateRef.current) return
 
     setStatus('Recognizing your words...')
-    const task = talkTranscriptionService.transcribe(audio, sampleRateRef.current, message => setStatus(message)).then(transcript => {
+    const task = talkTranscriptionService.transcribe(audio, sampleRateRef.current, message => setStatus(message), speechToTextModel).then(transcript => {
       if (!transcript.trim()) return
       const merged = mergeTranscript(interimTextRef.current, transcript)
       interimTextRef.current = merged
@@ -418,7 +440,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     }).catch(error => {
       interimLastEndRef.current = end
       interimNextAtRef.current = end + Math.round(sampleRateRef.current * INTERIM_STRIDE_SECONDS)
-      setStatus(error instanceof Error ? `Whisper is catching up: ${error.message}` : 'Whisper is catching up.')
+      setStatus(error instanceof Error ? `Speech recognition is catching up: ${error.message}` : 'Speech recognition is catching up.')
     }).finally(() => {
       interimTaskRef.current = null
       if (phaseRef.current === 'recording' && !finalizingRef.current) {
@@ -444,7 +466,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
       if (totalSamples - tailStart >= sampleRateRef.current * 0.35) {
         const tail = concatenateFrames(utteranceRef.current, tailStart, totalSamples)
         try {
-          tailText = await talkTranscriptionService.transcribe(tail, sampleRateRef.current, message => setStatus(message))
+          tailText = await talkTranscriptionService.transcribe(tail, sampleRateRef.current, message => setStatus(message), speechToTextModel)
         } catch (error) {
           if (!interimTextRef.current) throw error
         }
@@ -561,6 +583,10 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
   }
 
   const startListening = async () => {
+    if (!aiReady) {
+      setShowAiNotice(true)
+      return
+    }
     if (listeningRef.current || microphoneStartingRef.current) return
     microphoneStartingRef.current = true
     if (phaseRef.current === 'speaking' || phaseRef.current === 'thinking') {
@@ -568,51 +594,47 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     } else {
       updatePhase('loading', 'Opening your microphone...')
     }
-    let stream: MediaStream
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      })
-    } catch (error) {
-      updatePhase('error', error instanceof DOMException && error.name === 'NotAllowedError'
-        ? 'Allow microphone access in your browser to talk.'
-        : 'I couldn’t access your microphone. Check the browser’s site settings.')
-      microphoneStartingRef.current = false
-      pushHeldRef.current = false
-      setPushHeld(false)
-      return
-    }
-
-    if (!pushHeldRef.current) {
-      stream.getTracks().forEach(track => track.stop())
-      microphoneStartingRef.current = false
-      updateReadyPhase()
-      return
-    }
-
     try {
       const context = new AudioContext()
-      await context.resume()
+      contextRef.current = context
+      const resumeAudio = context.resume()
+      void resumeAudio.catch(() => undefined)
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+      streamRef.current = stream
+      if (!pushHeldRef.current) {
+        releaseAudioCapture()
+        microphoneStartingRef.current = false
+        updateReadyPhase()
+        return
+      }
+      await resumeAudio
+      if (context.state !== 'running') await context.resume()
       const source = context.createMediaStreamSource(stream)
       const mute = context.createGain()
       mute.gain.value = 0
-      streamRef.current = stream
-      contextRef.current = context
       sourceRef.current = source
       muteRef.current = mute
       sampleRateRef.current = context.sampleRate
       preRollRef.current = []
 
       const onFrame = (frame: Float32Array) => onAudioFrame(frame)
+      let worklet: AudioWorkletNode | null = null
       if (context.audioWorklet) {
-        const code = `class TalkCapture extends AudioWorkletProcessor { constructor(){super();this.parts=[];this.length=0;} process(inputs,outputs){const input=inputs[0]?.[0];const output=outputs[0]?.[0];if(input){const copy=input.slice();this.parts.push(copy);this.length+=copy.length;if(this.length>=4096){const block=new Float32Array(this.length);let at=0;for(const part of this.parts){block.set(part,at);at+=part.length;}this.parts=[];this.length=0;this.port.postMessage(block,[block.buffer]);}}if(output)output.fill(0);return true;} } registerProcessor('talk-capture',TalkCapture);`
-        const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
-        try { await context.audioWorklet.addModule(url) } finally { URL.revokeObjectURL(url) }
-        const processor = new AudioWorkletNode(context, 'talk-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 })
-        processor.port.onmessage = event => onFrame(event.data as Float32Array)
-        processorRef.current = processor
-        source.connect(processor)
-        processor.connect(mute)
+        try {
+          const workletUrl = new URL('/talk-capture-worklet.js', window.location.href)
+          await context.audioWorklet.addModule(workletUrl.href)
+          worklet = new AudioWorkletNode(context, 'talk-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 })
+          worklet.port.onmessage = event => onFrame(event.data as Float32Array)
+        } catch {
+          setStatus('Using microphone compatibility mode...')
+        }
+      }
+      if (worklet) {
+        processorRef.current = worklet
+        source.connect(worklet)
+        worklet.connect(mute)
       } else {
         const processor = context.createScriptProcessor(4096, 1, 1)
         processor.onaudioprocess = event => {
@@ -627,19 +649,27 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
       microphoneStartingRef.current = false
       listeningRef.current = true
       if (phaseRef.current !== 'speaking' && phaseRef.current !== 'thinking') {
-        updatePhase('listening', modelReady ? 'Hold Space and speak, or press and hold the mic.' : 'Loading local Whisper in this browser...')
+        updatePhase('listening', modelReady ? 'Hold Space and speak, or press and hold the mic.' : 'Loading speech recognition…')
       }
       if (!pushHeldRef.current) releasePushToTalk()
     } catch (error) {
-      stream.getTracks().forEach(track => track.stop())
+      releaseAudioCapture()
       microphoneStartingRef.current = false
       pushHeldRef.current = false
       setPushHeld(false)
-      updatePhase('error', error instanceof Error ? error.message : 'Could not start the microphone.')
+      updatePhase('error', microphoneErrorMessage(error))
     }
   }
 
   const pressPushToTalk = () => {
+    if (!aiReady) {
+      setShowAiNotice(true)
+      return
+    }
+    if (!modelReady) {
+      setShowVoiceNotice(true)
+      return
+    }
     if (pushHeldRef.current) return
     pushHeldRef.current = true
     setPushHeld(true)
@@ -663,13 +693,14 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
     releaseAudioCapture()
     utteranceRef.current = []
     utteranceSamplesRef.current = 0
-    updatePhase('idle', modelReady ? 'Ready for your next thought.' : 'Local Whisper is still loading in this browser.')
+    updatePhase('idle', modelReady ? 'Ready for your next thought.' : 'Speech recognition is still loading.')
   }
 
   const clearConversation = () => {
     stopListening()
     turnsRef.current = []
     setTurns([])
+    sessionIdRef.current = crypto.randomUUID()
     assistantIdRef.current = null
   }
 
@@ -743,7 +774,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
   }, [])
 
   return <section className="page-content talk-page">
-    <header className="talk-heading"><div className="eyebrow">A QUIETER KIND OF CONVERSATION</div><h1>Talk to Me</h1><p>Hold Space or press and hold the mic. Release to send.</p></header>
+    <header className="talk-heading"><div className="eyebrow">A QUIETER KIND OF CONVERSATION</div><h1>Talk to Me</h1><p>Hold Space or press and hold the mic. Release to send.</p><p className="talk-language-note">Talk to Me is available in English.</p></header>
       <div className={`talk-presence ${phase === 'speaking' || phase === 'recording' ? 'is-active' : ''} ${phase === 'thinking' || phase === 'transcribing' ? 'is-working' : ''}`} aria-live="polite">
       <AudioLines size={24} strokeWidth={1.5} />
       <span>{statusLabel}</span>
@@ -784,7 +815,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
         <button className="talk-icon-button" onClick={clearConversation} aria-label="Clear conversation" title="Clear conversation"><RotateCcw size={17} /></button>
       </div>
     </div>
-    <div className="talk-privacy"><span className="talk-privacy-dot" /><span>Microphone audio is transcribed locally in this browser with Whisper and is not uploaded for transcription. Your transcript is sent to the configured backend for a reply. Spoken replies use Kokoro in this browser; both browser models download from Hugging Face on first use.</span></div>
+    <div className="talk-privacy"><span className="talk-privacy-dot" /><span>Microphone audio is transcribed on this device with your selected model. Your transcript is sent to the configured backend for a reply. Spoken replies use Kokoro on this device.</span></div>
     <div className="talk-transcript" ref={scrollRef} aria-live="polite" aria-label="Conversation">
       {turns.map(turn => <article className={`talk-turn ${turn.role === 'assistant' ? 'assistant-turn' : 'user-turn'}`} key={turn.id}>
         <span className="talk-turn-label">{turn.role === 'assistant' ? 'MEMORY' : 'YOU'}{turn.memoryUsed && <small>REMEMBERED</small>}{turn.interrupted && <small>INTERRUPTED</small>}</span>
@@ -795,5 +826,7 @@ export function TalkToMePage({ voiceReplies, speechRate, onVoiceRepliesChange }:
       {liveDraft && <article className="talk-turn user-turn live-draft-turn"><span className="talk-turn-label">YOU <small>LIVE</small></span><p>{liveDraft}</p></article>}
       {!turns.length && <div className="talk-empty"><span className="eyebrow">NO SCRIPT NEEDED</span><p>How has today been?</p></div>}
     </div>
+    {showAiNotice && <AiUnavailableNotice progressMessage={aiSetupStatus || undefined} progressPercent={aiSetupProgress} progressActive={aiSetupActive} onClose={() => setShowAiNotice(false)} onOpenSettings={() => { setShowAiNotice(false); onOpenSettings() }} />}
+    {showVoiceNotice && <AiUnavailableNotice label="VOICE TOOLS" title={voiceSetupFailed ? 'Speech recognition needs to be set up' : 'Speech recognition is still getting ready'} copy="Nomi will start listening once the speech model is ready. You can keep using the rest of your journal while it prepares." progressMessage={voiceSetupStatus || status} progressPercent={voiceSetupFailed ? 0 : voiceSetupProgress} progressActive={!voiceSetupFailed} onClose={() => setShowVoiceNotice(false)} onOpenSettings={() => { setShowVoiceNotice(false); onOpenSettings() }} />}
   </section>
 }

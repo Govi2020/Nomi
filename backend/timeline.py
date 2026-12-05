@@ -13,7 +13,14 @@ Only include highlight_ids for entries that contain a concrete moment worth reme
 exactly match an entry id below. Use at most 5 highlights. If no clear highlight exists, use an empty list."""
 
 
-def _period_range(period, reference_date):
+def _period_range(period, reference_date, start_date=None, end_date=None):
+    if period == "custom":
+        start = start_date
+        end = end_date
+        start_label = start.strftime("%b %d").replace(" 0", " ")
+        end_label = end.strftime("%b %d").replace(" 0", " ")
+        label = f"{start_label} – {end_label}, {end.year}" if start.year == end.year else f"{start_label}, {start.year} – {end_label}, {end.year}"
+        return start, end, label
     if period == "month":
         start = reference_date.replace(day=1)
         last_day = calendar.monthrange(reference_date.year, reference_date.month)[1]
@@ -26,8 +33,8 @@ def _period_range(period, reference_date):
     return start, end, label
 
 
-async def create_review(period, reference_date):
-    start, end, label = _period_range(period, reference_date)
+async def create_review(period, reference_date, start_date=None, end_date=None):
+    start, end, label = _period_range(period, reference_date, start_date, end_date)
     entries = []
     for entry in db.list_entries(limit=1000):
         try:

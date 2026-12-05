@@ -44,6 +44,12 @@ function reviewDate() {
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
 }
 
+function dateOffset(days: number) {
+  const date = new Date()
+  date.setDate(date.getDate() + days)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
 export function TimelinePage({
   entries,
   loading,
@@ -60,12 +66,15 @@ export function TimelinePage({
   const [review, setReview] = useState<TimelineReview | null>(null)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewError, setReviewError] = useState('')
+  const [showCustomRange, setShowCustomRange] = useState(false)
+  const [customStart, setCustomStart] = useState(() => dateOffset(-29))
+  const [customEnd, setCustomEnd] = useState(reviewDate)
   const reviewRequest = useRef(0)
   const days = groupByDay(entries)
 
   useEffect(() => () => { reviewRequest.current += 1 }, [])
 
-  const showReview = async (period: ReviewPeriod) => {
+  const showReview = async (period: ReviewPeriod, range?: { start: string; end: string }) => {
     if (reviewPeriod === period) {
       setReviewPeriod(null)
       setReview(null)
@@ -80,7 +89,7 @@ export function TimelinePage({
     setReviewError('')
     setReviewLoading(true)
     try {
-      const result = await timelineService.getReview(period, reviewDate())
+      const result = await timelineService.getReview(period, reviewDate(), range?.start, range?.end)
       if (requestId === reviewRequest.current) setReview(result)
     } catch (error) {
       if (requestId === reviewRequest.current) {
@@ -103,14 +112,23 @@ export function TimelinePage({
         <button className="filter-button" onClick={() => void showReview('year')} aria-expanded={reviewPeriod === 'year'}>
           Year in review
         </button>
+        <button className="filter-button" onClick={() => setShowCustomRange(value => !value)} aria-expanded={showCustomRange}>
+          Custom date range
+        </button>
       </div>}
     />
+
+    {showCustomRange && <form className="timeline-custom-range" onSubmit={event => { event.preventDefault(); void showReview('custom', { start: customStart, end: customEnd }) }}>
+      <label>From <input type="date" value={customStart} max={customEnd} onChange={event => setCustomStart(event.target.value)} required /></label>
+      <label>To <input type="date" value={customEnd} min={customStart} max={reviewDate()} onChange={event => setCustomEnd(event.target.value)} required /></label>
+      <button className="filter-button" type="submit" disabled={!customStart || !customEnd || customStart > customEnd}>Review these dates</button>
+    </form>}
 
     {reviewPeriod && <section className="timeline-review" aria-label={`${reviewPeriod} in review`}>
       <div className="timeline-review-heading">
         <div>
-          <span className="eyebrow">{reviewPeriod === 'month' ? 'A MONTH IN REVIEW' : 'A YEAR IN REVIEW'}</span>
-          <h2>{review?.period_label ?? (reviewPeriod === 'month' ? 'This month' : 'This year')}</h2>
+          <span className="eyebrow">{reviewPeriod === 'month' ? 'A MONTH IN REVIEW' : reviewPeriod === 'year' ? 'A YEAR IN REVIEW' : 'YOUR SELECTED DATES'}</span>
+          <h2>{review?.period_label ?? (reviewPeriod === 'month' ? 'This month' : reviewPeriod === 'year' ? 'This year' : 'Custom date range')}</h2>
         </div>
         <button className="timeline-review-close" onClick={() => void showReview(reviewPeriod)} aria-label="Close review"><X size={16} /></button>
       </div>

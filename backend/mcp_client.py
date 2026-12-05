@@ -94,10 +94,13 @@ async def call_tool(name, arguments):
         arguments = {}
     try:
         result = await session.call_tool(name, arguments)
-        return "\n".join(text for block in result.content if (text := getattr(block, "text", None)))
     except Exception:
         await reset()
         raise
+    output = "\n".join(text for block in result.content if (text := getattr(block, "text", None)))
+    if result.isError:
+        raise RuntimeError(output or f"Journal lookup '{name}' failed")
+    return output
 
 
 async def reset():

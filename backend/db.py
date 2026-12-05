@@ -24,6 +24,23 @@ CREATE TABLE IF NOT EXISTS entries (
   energy      TEXT,
   organized   INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS talk_sessions (
+  entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY(entry_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS entry_blocks (
+  id       TEXT PRIMARY KEY,
+  entry_id INTEGER NOT NULL,
+  kind     TEXT NOT NULL,
+  content  TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  anchor INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_entry_blocks_entry ON entry_blocks(entry_id, position);
 CREATE TABLE IF NOT EXISTS entry_media (
   id           TEXT PRIMARY KEY,
   entry_id     INTEGER,
@@ -208,6 +225,10 @@ def init_db():
     config.ensure_dirs()
     with closing(connect()) as conn:
         conn.executescript(SCHEMA)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(entry_blocks)")}
+        if "anchor" not in columns:
+            conn.execute("ALTER TABLE entry_blocks ADD COLUMN anchor INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(entries)")}
         if "energy" not in columns:
             conn.execute("ALTER TABLE entries ADD COLUMN energy TEXT")
@@ -265,10 +286,24 @@ def _attach_meta(conn, entries):
             "content_type": row["content_type"],
             "url": f"/api/media/{row['id']}",
         })
+    blocks = {}
+    for row in conn.execute(
+        f"SELECT id, entry_id, kind, content, position, anchor FROM entry_blocks "
+        f"WHERE entry_id IN ({marks}) ORDER BY anchor, position, id",
+        ids,
+    ):
+        blocks.setdefault(row["entry_id"], []).append({
+            "id": row["id"],
+            "kind": row["kind"],
+            "content": row["content"],
+            "position": row["position"],
+            "anchor": row["anchor"],
+        })
     for entry in entries:
         entry["tags"] = tags.get(entry["id"], [])
         entry["entities"] = entities.get(entry["id"], [])
         entry["media"] = media.get(entry["id"], [])
+        entry["blocks"] = blocks.get(entry["id"], [])
     return entries
 
 
@@ -479,6 +514,24 @@ def get_entry(entry_id):
     return _entry_with_meta(entry_id)
 
 
+def set_entry_blocks(entry_id, blocks):
+    if len(blocks) > 50:
+        raise ValueError("An entry can have at most 50 question blocks.")
+    with closing(connect()) as conn:
+        if conn.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone() is None:
+            return False
+        conn.execute("DELETE FROM entry_blocks WHERE entry_id=?", (entry_id,))
+        conn.executemany(
+            "INSERT INTO entry_blocks(id,entry_id,kind,content,position,anchor) VALUES(?,?,?,?,?,?)",
+            [
+                (block["id"], entry_id, block["kind"], block["content"], position, block.get("anchor", 0))
+                for position, block in enumerate(blocks)
+            ],
+        )
+        conn.commit()
+        return True
+
+
 _UNSET = object()
 
 
@@ -490,6 +543,40 @@ def create_entry(text, title=None, source="text", audio_path=None, mood=None, en
         )
         conn.commit()
         return cur.lastrowid
+
+
+def upsert_talk_entry(local_date, session_id, text):
+    title = f"Talk to Me · {local_date}"
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT id FROM entries WHERE source='talk' AND title=? ORDER BY id DESC LIMIT 1",
+            (title,),
+        ).fetchone()
+        if row:
+            entry_id = row["id"]
+            if not conn.execute("SELECT 1 FROM talk_sessions WHERE entry_id=? LIMIT 1", (entry_id,)).fetchone():
+                previous = conn.execute("SELECT text FROM entries WHERE id=?", (entry_id,)).fetchone()["text"]
+                if previous:
+                    conn.execute("INSERT INTO talk_sessions(entry_id,session_id,text) VALUES(?,?,?)", (entry_id, f"legacy-{entry_id}", previous))
+        else:
+            cur = conn.execute("INSERT INTO entries(text,title,source) VALUES(?,?,?)", (text, title, "talk"))
+            entry_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO talk_sessions(entry_id,session_id,text) VALUES(?,?,?) "
+            "ON CONFLICT(entry_id,session_id) DO UPDATE SET text=excluded.text",
+            (entry_id, session_id, text),
+        )
+        transcript = "\n\n".join(
+            item["text"] for item in conn.execute(
+                "SELECT text FROM talk_sessions WHERE entry_id=? ORDER BY created_at,rowid", (entry_id,)
+            ).fetchall() if item["text"]
+        )
+        conn.execute(
+            "UPDATE entries SET text=?,organized=0,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+            (transcript, entry_id),
+        )
+        conn.commit()
+        return entry_id
 
 
 def update_entry(entry_id, text=None, title=None, ai_fields_only=False, mood=None, energy=None, mood_score=_UNSET):

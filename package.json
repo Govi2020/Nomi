@@ -6,7 +6,13 @@
   "scripts": {
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "setup:dev": "node scripts/setup.mjs",
+    "build:backend": "node scripts/build-backend.mjs",
+    "build:portable": "node scripts/build-portable.mjs",
+    "build:all": "node scripts/build-all.mjs",
+    "clean": "node scripts/clean.mjs",
+    "verify:package": "node scripts/verify-package.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.0"

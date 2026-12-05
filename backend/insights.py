@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from datetime import date
 
-from . import config, db, ollama_client
+from . import config, db, ollama_client, rag
 from .rag import _retrieve
 
 PROMPT = """You are a warm, curious companion to someone who journals.
@@ -344,13 +344,17 @@ async def follow_up(entry_id):
         return None
 
 
-async def writing_feedback(action, content):
+async def writing_feedback(action, content, use_memory=False):
     sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", content.strip()) if part.strip()]
     recent = " ".join(sentences[-2:])
     recent = recent[-1500:]
     if not recent:
         raise ValueError("Journal text is required.")
 
+    if action == "dig_deeper" and use_memory:
+        question = await rag.dig_deeper_question(recent)
+        if question:
+            return question
     prompt = DEEPER_PROMPT if action == "dig_deeper" else PERSPECTIVE_PROMPT
     result = await ollama_client.chat(prompt, f"Latest journal sentences:\n{recent}", temperature=0.7)
     feedback = result.strip().strip('"“”')

@@ -8,6 +8,11 @@ export interface UserPreferences {
   editorTextSize: number
   voiceReplies: boolean
   speechRate: number
+  onboardingComplete: boolean
+  useMemoryForDigDeeper: boolean
+  autoJournalTalk: boolean
+  autoGenerateMood: boolean
+  speechToTextModel: 'whisper' | 'parakeet-ctc' | 'nemotron'
 }
 
 export const defaultUserPreferences: UserPreferences = {
@@ -17,6 +22,11 @@ export const defaultUserPreferences: UserPreferences = {
   editorTextSize: 16,
   voiceReplies: true,
   speechRate: 0.94,
+  onboardingComplete: false,
+  useMemoryForDigDeeper: false,
+  autoJournalTalk: false,
+  autoGenerateMood: false,
+  speechToTextModel: 'parakeet-ctc',
 }
 
 export function loadUserPreferences(): UserPreferences {
@@ -39,6 +49,13 @@ export function loadUserPreferences(): UserPreferences {
       speechRate: stored.speechRate === 0.85 || stored.speechRate === 0.94 || stored.speechRate === 1.05
         ? stored.speechRate
         : defaultUserPreferences.speechRate,
+      onboardingComplete: typeof stored.onboardingComplete === 'boolean' ? stored.onboardingComplete : defaultUserPreferences.onboardingComplete,
+      useMemoryForDigDeeper: typeof stored.useMemoryForDigDeeper === 'boolean' ? stored.useMemoryForDigDeeper : defaultUserPreferences.useMemoryForDigDeeper,
+      autoJournalTalk: typeof stored.autoJournalTalk === 'boolean' ? stored.autoJournalTalk : defaultUserPreferences.autoJournalTalk,
+      autoGenerateMood: typeof stored.autoGenerateMood === 'boolean' ? stored.autoGenerateMood : defaultUserPreferences.autoGenerateMood,
+      speechToTextModel: stored.speechToTextModel === 'whisper' || stored.speechToTextModel === 'nemotron' || stored.speechToTextModel === 'parakeet-ctc'
+        ? stored.speechToTextModel
+        : defaultUserPreferences.speechToTextModel,
     }
   } catch {
     return defaultUserPreferences

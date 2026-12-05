@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { ArtificialIntelligence, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Code as Code2, Compass, Feather, List, Mic, MicOff, Paperclip, Add as Plus, RotateCcw, Search, Sparkles, Underline, Cancel as X } from '../../components/icons'
-import type { DiaryEntry } from '../../types'
+import type { DiaryBlock, DiaryEntry } from '../../types'
 import { aiService } from '../../services/aiService'
 import { memoryService } from '../../services/memoryService'
 import { preloadWhisper, transcribePcm } from '../../services/localTranscriptionService'
@@ -33,7 +34,37 @@ function entryDisplayTitle(entry: DiaryEntry) {
   return `${title[0].toUpperCase()}${title.slice(1)}${words.length > 9 ? '…' : ''}`
 }
 
-export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, onDelete }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; onDelete: (entry: DiaryEntry) => Promise<void> }) {
+function shiftBlockAnchors(blocks: DiaryBlock[], start: number, end: number, insertedLength: number) {
+  const delta = insertedLength - (end - start)
+  return blocks.map(block => {
+    const anchor = block.anchor ?? 0
+    if (anchor >= end && anchor > start) return { ...block, anchor: anchor + delta }
+    if (anchor > start && anchor < end) return { ...block, anchor: start + insertedLength }
+    return block
+  })
+}
+
+function renderDiaryFormatting(value: string) {
+  return value.split(/(<u>[\s\S]*?<\/u>|`[^`\n]+`)/g).map((part, index) => {
+    if (part.startsWith('<u>') && part.endsWith('</u>')) return <span className="diary-format-underline" key={index}>{part.slice(3, -4)}</span>
+    if (part.startsWith('`') && part.endsWith('`')) return <code className="diary-format-code" key={index}>{part.slice(1, -1)}</code>
+    return <span key={index}>{part}</span>
+  })
+}
+
+function rawOffsetForFormattedText(value: string, visibleOffset: number) {
+  let raw = 0
+  let visible = 0
+  while (raw < value.length && visible < visibleOffset) {
+    if (value.startsWith('<u>', raw)) raw += 3
+    else if (value.startsWith('</u>', raw)) raw += 4
+    else if (value[raw] === '`') raw += 1
+    else { raw += 1; visible += 1 }
+  }
+  return raw
+}
+
+export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, useMemoryForDigDeeper, autoGenerateMood, onDelete }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; useMemoryForDigDeeper: boolean; autoGenerateMood: boolean; onDelete: (entry: DiaryEntry) => Promise<void> }) {
   const [search, setSearch] = useState('')
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const [mediaUploadError, setMediaUploadError] = useState('')
@@ -44,12 +75,49 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
   const [feedbackAction, setFeedbackAction] = useState<'dig_deeper' | 'get_perspective' | null>(null)
   const [feedbackKind, setFeedbackKind] = useState<'dig_deeper' | 'get_perspective' | null>(null)
   const [inlineDigDeeper, setInlineDigDeeper] = useState(false)
+  const [showShortcuts, setShowShortcuts] = useState(false)
   const [inlinePrompt, setInlinePrompt] = useState('')
+  const [moodGenerationStatus, setMoodGenerationStatus] = useState<'idle' | 'waiting' | 'generating' | 'generated' | 'failed'>('idle')
+  const [pinnedQuestions, setPinnedQuestions] = useState<string[]>([])
+  const [editingDiary, setEditingDiary] = useState(false)
+  const cursorPositionRef = useRef(0)
   const feedbackRequestRef = useRef(0)
   const saveRequestRef = useRef(0)
   const editorRef = useRef<HTMLTextAreaElement | null>(null)
+  const editorSegmentStartRef = useRef(0)
+  const pendingBlockScrollRef = useRef<string | null>(null)
   const selectedEntryRef = useRef(selected)
   selectedEntryRef.current = selected
+  const moodEntrySnapshotRef = useRef(selected ? { id: selected.id, title: selected.title, content: selected.content } : null)
+  const autoMoodEnabledRef = useRef(autoGenerateMood)
+  const inlinePromptRef = useRef(inlinePrompt)
+  inlinePromptRef.current = inlinePrompt
+  const globalEditorSelection = () => editorRef.current?.isConnected ? editorSegmentStartRef.current + editorRef.current.selectionStart : cursorPositionRef.current
+  const focusEditorAt = (offset: number) => {
+    const segments = Array.from(document.querySelectorAll<HTMLTextAreaElement>('[data-diary-segment]'))
+    const target = segments.find(segment => Number(segment.dataset.start) <= offset && Number(segment.dataset.end) >= offset) ?? segments.at(-1)
+    if (!target) return
+    const start = Number(target.dataset.start)
+    editorRef.current = target
+    editorSegmentStartRef.current = start
+    target.focus()
+    const cursor = Math.max(0, Math.min(target.value.length, offset - start))
+    target.setSelectionRange(cursor, cursor)
+    cursorPositionRef.current = start + cursor
+  }
+  const editFromPreview = (event: MouseEvent<HTMLDivElement>, start: number, value: string) => {
+    const preview = event.currentTarget
+    const documentWithCaret = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }
+    const range = documentWithCaret.caretRangeFromPoint?.(event.clientX, event.clientY)
+    if (range && preview.contains(range.startContainer)) {
+      const prefix = document.createRange()
+      prefix.selectNodeContents(preview)
+      prefix.setEnd(range.startContainer, range.startOffset)
+      cursorPositionRef.current = start + rawOffsetForFormattedText(value, prefix.toString().length)
+    } else cursorPositionRef.current = start
+    setEditingDiary(true)
+    requestAnimationFrame(() => requestAnimationFrame(() => focusEditorAt(cursorPositionRef.current)))
+  }
   const dictationStreamRef = useRef<MediaStream | null>(null)
   const dictationContextRef = useRef<AudioContext | null>(null)
   const dictationSourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
@@ -76,6 +144,13 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     setSaveError('')
     void onSave(entry).then(saved => {
       if (requestId !== saveRequestRef.current) return
+      const expectedBlocks = [...(entry.blocks ?? [])].sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0) || a.id.localeCompare(b.id)).map(({ id, kind, content, anchor }) => ({ id, kind, content, anchor: anchor ?? 0 }))
+      const savedBlocks = [...(saved.blocks ?? [])].sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0) || a.id.localeCompare(b.id)).map(({ id, kind, content, anchor }) => ({ id, kind, content, anchor: anchor ?? 0 }))
+      if (JSON.stringify(expectedBlocks) !== JSON.stringify(savedBlocks)) {
+        setSaveState('error')
+        setSaveError('The backend did not save the question block. Restart Nomi to load the latest diary changes.')
+        return
+      }
       selectedEntryRef.current = saved
       onSelect(saved)
       setSaveState('saved')
@@ -95,10 +170,110 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     persistEntry(saved)
   }
 
+  const pinQuestion = (question: string) => {
+    const trimmed = question.trim()
+    if (trimmed) setPinnedQuestions(current => current.includes(trimmed) ? current : [...current, trimmed])
+  }
+
+  const addQuestionToDiary = () => {
+    const current = selectedEntryRef.current
+    const question = inlinePrompt.trim()
+    if (!current || !question) return
+    const cursor = Math.max(0, Math.min(current.content.length, globalEditorSelection()))
+    const lineEndIndex = current.content.indexOf('\n', cursor)
+    const lineEnd = lineEndIndex < 0 ? current.content.length : lineEndIndex
+    const followingText = current.content.slice(lineEnd)
+    const content = `${current.content.slice(0, lineEnd)}\n${followingText || '\n'}`
+    const anchor = lineEnd + 1
+    const blocks: DiaryBlock[] = [...(current.blocks ?? [])].map(item => ({ ...item, anchor: (item.anchor ?? 0) >= anchor ? (item.anchor ?? 0) + 1 : (item.anchor ?? 0) }))
+    const block: DiaryBlock = { id: crypto.randomUUID(), kind: 'dig_deeper_question', content: question, position: blocks.length, anchor }
+    blocks.push(block)
+    pendingBlockScrollRef.current = block.id
+    setEditingDiary(true)
+    updateEntry({ content, blocks: blocks.sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0)) })
+  }
+
+  const updateDiaryBlock = (id: string, content: string) => {
+    const current = selectedEntryRef.current
+    if (!current) return
+    updateEntry({ blocks: (current.blocks ?? []).map(block => block.id === id ? { ...block, content } : block) })
+  }
+
+  const moveDiaryBlock = (id: string, offset: -1 | 1) => {
+    const current = selectedEntryRef.current
+    if (!current) return
+    const blocks = [...(current.blocks ?? [])].sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0) || a.position - b.position)
+    const index = blocks.findIndex(block => block.id === id)
+    if (index < 0) return
+    const block = blocks[index]
+    const anchor = Math.max(0, Math.min(current.content.length, block.anchor ?? 0))
+    let content = current.content
+    let nextAnchor: number
+
+    const adjacentBlock = blocks[index + offset]
+    if (adjacentBlock && (adjacentBlock.anchor ?? 0) === anchor) {
+      // When blocks share a line, move one block within that line.
+      blocks[index] = adjacentBlock
+      blocks[index + offset] = block
+      updateEntry({ blocks: blocks.map((item, position) => ({ ...item, position })) })
+      return
+    }
+
+    const lineStart = current.content.lastIndexOf('\n', anchor - 1) + 1
+    if (offset < 0) {
+      if (lineStart === 0) return
+      nextAnchor = current.content.lastIndexOf('\n', lineStart - 2) + 1
+    } else {
+      const nextLineBreak = current.content.indexOf('\n', anchor)
+      if (nextLineBreak >= 0) nextAnchor = nextLineBreak + 1
+      else {
+        content = `${current.content}\n`
+        nextAnchor = content.length
+      }
+    }
+
+    const moved = { ...block, anchor: nextAnchor }
+    const reordered = blocks.map(item => item.id === id ? moved : item)
+      .sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0) || (a.id === id ? offset : b.id === id ? -offset : a.position - b.position))
+      .map((item, position) => ({ ...item, position }))
+    updateEntry({ content, blocks: reordered })
+  }
+
+  const reorderDiaryBlock = (fromId: string, toId: string) => {
+    const current = selectedEntryRef.current
+    if (!current || fromId === toId) return
+    const blocks = [...(current.blocks ?? [])].sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0))
+    const from = blocks.findIndex(block => block.id === fromId)
+    const to = blocks.findIndex(block => block.id === toId)
+    if (from < 0 || to < 0) return
+    const sourceAnchor = blocks[from].anchor ?? 0
+    blocks[from] = { ...blocks[from], anchor: blocks[to].anchor ?? 0 }
+    blocks[to] = { ...blocks[to], anchor: sourceAnchor }
+    updateEntry({ blocks: blocks.map((item, position) => ({ ...item, position })).sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0)) })
+  }
+
+  const removeDiaryBlock = (id: string) => {
+    const current = selectedEntryRef.current
+    if (!current) return
+    updateEntry({ blocks: (current.blocks ?? []).filter(block => block.id !== id).map((block, position) => ({ ...block, position })) })
+  }
+
   const appendDictationText = (text: string) => {
     const current = selectedEntryRef.current
-    const addition = sanitizeTranscribedText(text)
+    let addition = sanitizeTranscribedText(text)
     if (!current || !addition) return
+    const pinCommand = /\badd this (?:question|questions|qns|ques) to (?:the )?side\b/i
+    const commandMatch = addition.match(pinCommand)
+    if (commandMatch) {
+      if (inlinePromptRef.current.trim()) {
+        pinQuestion(inlinePromptRef.current)
+        setDictationMessage('Added the Dig deeper question to the side.')
+      } else {
+        setDictationMessage('There is no Dig deeper question to add to the side yet.')
+      }
+      addition = sanitizeTranscribedText(addition.replace(pinCommand, ''))
+    }
+    if (!addition) return
     const separator = current.content && !/[\s\n]$/.test(current.content) ? ' ' : ''
     const insertion = `${separator}${addition}`
     const updated = { ...current, content: `${current.content}${insertion}` }
@@ -113,7 +288,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     requestAnimationFrame(() => {
       if (document.activeElement !== editorRef.current) return
       const cursor = updated.content.length
-      editorRef.current?.setSelectionRange(cursor, cursor)
+      focusEditorAt(cursor)
     })
   }
 
@@ -214,7 +389,12 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
       return
     }
     const current = selectedEntryRef.current
-    if (!current || !editorRef.current) return
+    if (!current) return
+    if (!editorRef.current?.isConnected) {
+      setEditingDiary(true)
+      requestAnimationFrame(() => requestAnimationFrame(() => { void startDictation() }))
+      return
+    }
     setDictationMessage('Waiting for microphone access...')
     let stream: MediaStream
     try {
@@ -317,6 +497,95 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
   useEffect(() => {
     if (!selected && dictationActiveRef.current) stopDictation()
   }, [selected])
+  useEffect(() => {
+    const firstEditor = editingDiary ? document.querySelector<HTMLTextAreaElement>('[data-diary-segment]') : null
+    editorRef.current = firstEditor
+    editorSegmentStartRef.current = Number(firstEditor?.dataset.start ?? 0)
+  }, [selected?.id, editingDiary])
+  useLayoutEffect(() => {
+    if (!selected) return
+    const writing = document.querySelector<HTMLElement>('.diary-notebook .notebook-writing')
+    if (!writing) return
+
+    const alignWritingLines = () => {
+      const writingTop = writing.getBoundingClientRect().top
+      const surfaces = writing.querySelectorAll<HTMLElement>('[data-diary-segment], .notebook-formatted-preview')
+      for (const surface of surfaces) {
+        const top = Math.round(surface.getBoundingClientRect().top - writingTop + writing.scrollTop)
+        const leadingSpace = (48 - (top % 48)) % 48
+        surface.style.setProperty('--notebook-leading-space', `${leadingSpace}px`)
+        if (surface instanceof HTMLTextAreaElement) {
+          surface.style.height = 'auto'
+          const minHeight = (surface.classList.contains('notebook-text-segment') ? 48 : 420) + leadingSpace
+          surface.style.height = `${Math.max(minHeight, surface.scrollHeight)}px`
+        }
+      }
+    }
+
+    alignWritingLines()
+    const observer = new ResizeObserver(alignWritingLines)
+    observer.observe(writing)
+    window.addEventListener('resize', alignWritingLines)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', alignWritingLines)
+    }
+  }, [selected?.id, selected?.content, selected?.blocks, editingDiary])
+  useEffect(() => {
+    const previous = moodEntrySnapshotRef.current
+    const current = selected ? { id: selected.id, title: selected.title, content: selected.content } : null
+    const wasEnabled = autoMoodEnabledRef.current
+    const enabledNow = autoGenerateMood && !wasEnabled
+    moodEntrySnapshotRef.current = current
+    autoMoodEnabledRef.current = autoGenerateMood
+    if (!autoGenerateMood || !selected || !selected.content.trim()) {
+      setMoodGenerationStatus('idle')
+      return
+    }
+    const switchedToSavedDraft = previous?.id === 'new' && selected.id !== 'new'
+    const sameEntry = previous?.id === selected.id || switchedToSavedDraft
+    const changed = previous?.title !== selected.title || previous?.content !== selected.content
+    if (!enabledNow && !sameEntry) {
+      setMoodGenerationStatus('idle')
+      return
+    }
+    if (!enabledNow && !changed) return
+
+    const entry = { id: selected.id, title: selected.title, content: selected.content }
+    let active = true
+    setMoodGenerationStatus('waiting')
+    const timer = window.setTimeout(() => {
+      if (!active) return
+      setMoodGenerationStatus('generating')
+      void aiService.generateMoodVariables({ title: entry.title, content: entry.content }).then(generated => {
+        const latest = selectedEntryRef.current
+        if (!active || !autoGenerateMood || !latest || latest.id !== entry.id || latest.title !== entry.title || latest.content !== entry.content) return
+        const updated = { ...latest, ...generated }
+        selectedEntryRef.current = updated
+        onSelect(updated)
+        setMoodGenerationStatus('generated')
+        persistEntry(updated)
+      }).catch(() => {
+        if (active) setMoodGenerationStatus('failed')
+      })
+    }, 1200)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [autoGenerateMood, selected?.id, selected?.title, selected?.content])
+  useEffect(() => { cursorPositionRef.current = selected?.content.length ?? 0 }, [selected?.id])
+  useEffect(() => {
+    const pendingId = pendingBlockScrollRef.current
+    if (!pendingId || !selected?.blocks?.some(block => block.id === pendingId)) return
+    pendingBlockScrollRef.current = null
+    const block = selected.blocks.find(item => item.id === pendingId)
+    requestAnimationFrame(() => {
+      document.getElementById(`diary-question-block-${pendingId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      if (block) focusEditorAt((block.anchor ?? 0) + 1)
+    })
+  }, [selected?.blocks])
+  useEffect(() => { setPinnedQuestions([]) }, [selected?.id])
   const createEntry = () => {
     saveRequestRef.current += 1
     setSaveState('saved')
@@ -340,29 +609,34 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     setFeedbackKind(null)
     setInlinePrompt('')
     const updated = { ...current, ...changes }
-    if (updated.id === 'new' && (updated.title.trim() || updated.content.trim() || updated.media?.length)) updated.id = `d${Date.now()}`
+    if (updated.id === 'new' && (updated.title.trim() || updated.content.trim() || updated.media?.length || updated.blocks?.length)) updated.id = `d${Date.now()}`
     selectedEntryRef.current = updated
     onSelect(updated)
     if (updated.id !== 'new') persistEntry(updated)
   }
+  const updateDiaryTextSegment = (start: number, end: number, value: string) => {
+    const current = selectedEntryRef.current
+    if (!current) return
+    const blocks = shiftBlockAnchors(current.blocks ?? [], start, end, value.length)
+    updateEntry({ content: `${current.content.slice(0, start)}${value}${current.content.slice(end)}`, blocks })
+  }
   const addFormatting = (before: string, after = before) => {
     const editor = editorRef.current
     if (!editor || !selected) return
-    const start = editor.selectionStart
-    const end = editor.selectionEnd
+    const start = globalEditorSelection()
+    const end = start + (editor.selectionEnd - editor.selectionStart)
     const value = selected.content
     const selectedText = value.slice(start, end)
     const insertion = `${before}${selectedText || 'text'}${after}`
     const content = `${value.slice(0, start)}${insertion}${value.slice(end)}`
-    updateEntry({ content })
-    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(start + before.length, start + before.length + (selectedText || 'text').length) })
+    updateEntry({ content, blocks: shiftBlockAnchors(selected.blocks ?? [], start, end, insertion.length) })
+    setEditingDiary(false)
   }
 
   const handleInlineDigDeeper = async () => {
-    const editor = editorRef.current
-    if (!editor || !selected) return
+    if (!selected) return
 
-    const cursor = editor.selectionStart
+    const cursor = globalEditorSelection()
     const beforeCursor = selected.content.slice(0, cursor)
     const sentenceStart = beforeCursor.slice(0, -1).lastIndexOf('.') + 1
     const phrase = beforeCursor.slice(sentenceStart).trim()
@@ -380,7 +654,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
 
     setFeedbackAction('dig_deeper')
     try {
-      const response = await aiService.getWritingFeedback('dig_deeper', { title: selected.title, content: phrase })
+      const response = await aiService.getWritingFeedback('dig_deeper', { title: selected.title, content: phrase }, useMemoryForDigDeeper)
       if (requestId !== feedbackRequestRef.current || !inlineDigDeeper) return
       setInlinePrompt(response.trim())
     } catch (error) {
@@ -419,7 +693,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
       setDictationMessage('The latest dictated text changed, so it could not be undone safely.')
       return
     }
-    const updated = { ...current, content: `${current.content.slice(0, insertion.start)}${current.content.slice(end)}` }
+    const updated = { ...current, content: `${current.content.slice(0, insertion.start)}${current.content.slice(end)}`, blocks: shiftBlockAnchors(current.blocks ?? [], insertion.start, end, 0) }
     lastDictationInsertionRef.current = null
     setCanUndoDictation(false)
     setDictationMessage('Last dictated text undone.')
@@ -428,19 +702,21 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     persistEntry(updated)
     requestAnimationFrame(() => {
       if (document.activeElement !== editorRef.current) return
-      editorRef.current?.setSelectionRange(insertion.start, insertion.start)
+      focusEditorAt(insertion.start)
     })
   }
   const insertList = () => {
     const editor = editorRef.current
     if (!editor || !selected) return
-    const start = editor.selectionStart
+    const start = globalEditorSelection()
     const content = `${selected.content.slice(0, start)}\n• ${selected.content.slice(start)}`
-    updateEntry({ content })
-    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(start + 3, start + 3) })
+    updateEntry({ content, blocks: shiftBlockAnchors(selected.blocks ?? [], start, start, 3) })
+    setEditingDiary(false)
   }
   const requestFeedback = async (action: 'dig_deeper' | 'get_perspective', context?: { before: string; after: string; cursor: number }) => {
     if (!selected?.content.trim()) {
+      setFeedbackKind(action)
+      setFeedbackAction(null)
       setFeedbackError('Write a little about this moment first.')
       setFeedback('')
       return
@@ -452,7 +728,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     setFeedback('')
     try {
       const content = context ? `${context.before}${context.after}`.trim() || selected.content : selected.content
-      const response = await aiService.getWritingFeedback(action, { title: selected.title, content })
+      const response = await aiService.getWritingFeedback(action, { title: selected.title, content }, action === 'dig_deeper' && useMemoryForDigDeeper)
       if (feedbackRequestRef.current !== requestId) return
       if (context && response && action === 'dig_deeper') {
         const insertion = response.trim()
@@ -474,6 +750,29 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
   }
 
   const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLElement) || !target.closest('.notebook-writing textarea, .diary-question-block textarea')) return
+      const isMac = navigator.platform.includes('Mac')
+      const command = isMac ? event.metaKey : event.ctrlKey
+      if (!command || event.altKey) return
+
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        if (event.shiftKey) void toggleInlineDigDeeper()
+        else if (inlineDigDeeper) toggleInlineDigDeeper()
+        else void requestFeedback('dig_deeper')
+      } else if (event.key.toLowerCase() === 'p' && !event.shiftKey) {
+        event.preventDefault()
+        void requestFeedback('get_perspective')
+      }
+    }
+
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [inlineDigDeeper, selected?.id, selected?.title, selected?.content, useMemoryForDigDeeper])
 
   const handleMediaUpload = async (files: FileList | null) => {
     if (!files?.length) return
@@ -518,24 +817,48 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
   }
 
   const filteredDiary = diary.filter(entry => `${entry.title} ${entry.content} ${entry.date}`.toLowerCase().includes(search.toLowerCase()))
+  const diaryParts: ({ type: 'text'; start: number; end: number } | { type: 'block'; block: DiaryBlock })[] = []
+  if (selected) {
+    let start = 0
+    for (const block of [...(selected.blocks ?? [])].sort((a, b) => (a.anchor ?? 0) - (b.anchor ?? 0) || a.position - b.position)) {
+      const anchor = Math.max(start, Math.min(selected.content.length, block.anchor ?? 0))
+      diaryParts.push({ type: 'text', start, end: anchor })
+      diaryParts.push({ type: 'block', block })
+      start = anchor
+    }
+    diaryParts.push({ type: 'text', start, end: selected.content.length })
+  }
+
+  const isMac = navigator.platform.includes('Mac')
+  const shortcutDigDeeper = isMac ? '⌘Enter' : 'Ctrl+Enter'
+  const shortcutInline = isMac ? '⌘⇧Enter' : 'Ctrl+Shift+Enter'
+  const shortcutPerspective = isMac ? '⌘P' : 'Ctrl+P'
 
   if (selected) return <> <section className="page-content diary-notebook">
     <button className="back-link diary-back-link" onClick={() => { saveRequestRef.current += 1; if (dictationActiveRef.current) stopDictation(); onSelect(null) }}><ChevronLeft size={15} /> All diary entries</button>
     <div className="notebook-heading"><div className="eyebrow">{selected.date.toUpperCase()}</div><input aria-label="Entry title" value={selected.title} onChange={event => updateEntry({ title: event.target.value })} placeholder="A day taking shape" maxLength={100} /><span className="notebook-save-state">{selected.id === 'new' ? 'DRAFT' : saveState === 'saving' ? 'SAVING…' : saveState === 'error' ? 'NOT SAVED' : 'SAVED IN YOUR DIARY'}</span></div>
-    <div className="notebook-entry-preferences">
-      <div className="notebook-preference-field"><span>Feeling</span><NotebookPreferenceSelect id="notebook-mood" label="Feeling" value={selected.mood || defaultMood} options={moodOptions} onChange={mood => updateEntry({ mood })} /></div>
-      <div className="notebook-preference-field"><span>Energy</span><NotebookPreferenceSelect id="notebook-energy" label="Energy" value={selected.energy || defaultEnergy} options={energyOptions} onChange={energy => updateEntry({ energy })} /></div>
-    </div>
-    <fieldset className="notebook-mood-score">
-      <legend>How was your mood? <span>0–10 · optional</span></legend>
-      <div role="group" aria-label="Mood score from 0 to 10">
-        {Array.from({ length: 11 }, (_, score) => <button type="button" key={score} aria-pressed={selected.moodScore === score} aria-label={`Mood score ${score} out of 10`} onClick={() => updateEntry({ moodScore: score })}>{score}</button>)}
+    {autoGenerateMood ? <div className="notebook-auto-generated" role="status"><Sparkles size={13} /><span>{moodGenerationStatus === 'waiting' ? 'Mood details will be generated when you pause writing.' : moodGenerationStatus === 'generating' ? 'Reading your entry to infer mood details…' : moodGenerationStatus === 'failed' ? 'Mood details could not be generated. Your entry is still saved.' : !selected.content.trim() ? 'Add some writing to generate mood details.' : `${moodGenerationStatus === 'generated' ? 'Auto-generated' : 'Mood details'}: ${selected.mood || defaultMood} · ${selected.energy || defaultEnergy} · ${selected.moodScore ?? '—'}/10`}</span></div> : <>
+      <div className="notebook-entry-preferences">
+        <div className="notebook-preference-field"><span>Feeling</span><NotebookPreferenceSelect id="notebook-mood" label="Feeling" value={selected.mood || defaultMood} options={moodOptions} onChange={mood => updateEntry({ mood })} /></div>
+        <div className="notebook-preference-field"><span>Energy</span><NotebookPreferenceSelect id="notebook-energy" label="Energy" value={selected.energy || defaultEnergy} options={energyOptions} onChange={energy => updateEntry({ energy })} /></div>
       </div>
-      <small>{selected.moodScore == null ? 'Not rated' : `Recorded score: ${selected.moodScore} / 10`}</small>
-      {selected.moodScore != null && <button type="button" className="notebook-mood-clear" onClick={() => updateEntry({ moodScore: null })}>Clear rating</button>}
-    </fieldset>
-    <div className="notebook-writing"><textarea ref={editorRef} aria-label="Diary entry" value={selected.content} onChange={event => updateEntry({ content: event.target.value })} placeholder="Start writing your thoughts…" spellCheck={spellCheck} style={{ fontSize: `${editorTextSize}px`, lineHeight: '48px' }} onKeyUp={event => { if (inlineDigDeeper && event.key === '.' && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) void handleInlineDigDeeper() }} /></div>
-    {inlineDigDeeper && (inlinePrompt || feedbackError || feedbackAction === 'dig_deeper') && <div className="diary-inline-prompt" role="status" aria-live="polite"><div className="diary-inline-prompt-head"><Brain size={14} /> <span>{feedbackAction === 'dig_deeper' ? 'Thinking…' : 'Dig deeper'}</span></div>{inlinePrompt && <p>{inlinePrompt}</p>}{feedbackError && <p className="diary-ai-feedback-error" role="alert">{feedbackError}</p>}<button type="button" onClick={() => { setInlineDigDeeper(false); setInlinePrompt(''); setFeedbackError(''); setFeedbackKind(null); feedbackRequestRef.current += 1 }}>Close</button></div>}
+      <fieldset className="notebook-mood-score">
+        <legend>How was your mood? <span>0–10 · optional</span></legend>
+        <div role="group" aria-label="Mood score from 0 to 10">
+          {Array.from({ length: 11 }, (_, score) => <button type="button" key={score} aria-pressed={selected.moodScore === score} aria-label={`Mood score ${score} out of 10`} onClick={() => updateEntry({ moodScore: score })}>{score}</button>)}
+        </div>
+        <small>{selected.moodScore == null ? 'Not rated' : `Recorded score: ${selected.moodScore} / 10`}</small>
+        {selected.moodScore != null && <button type="button" className="notebook-mood-clear" onClick={() => updateEntry({ moodScore: null })}>Clear rating</button>}
+      </fieldset>
+    </>}
+    <div className="notebook-writing" aria-label="Diary entry">
+      {inlineDigDeeper && <div className="inline-mode-indicator" aria-live="polite"><Brain size={13} /><span>Inline Dig Deeper is on — press <kbd>.</kbd> at the end of a sentence to get a question.</span><button type="button" onClick={() => { setInlineDigDeeper(false); setInlinePrompt(''); setFeedbackError(''); setFeedbackAction(null); setFeedbackKind(null); feedbackRequestRef.current += 1 }} aria-label="Exit inline Dig Deeper"><X size={13} /></button></div>}
+      {diaryParts.map((part, index) => part.type === 'text'
+        ? editingDiary
+          ? <textarea key={`text-${index}`} className={(selected.blocks?.length ?? 0) > 0 ? 'notebook-text-segment' : ''} data-diary-segment="true" data-start={part.start} data-end={part.end} rows={Math.max(1, selected.content.slice(part.start, part.end).split('\n').length)} ref={element => { if (element && !editorRef.current) { editorRef.current = element; editorSegmentStartRef.current = part.start } }} aria-label="Diary entry text" value={selected.content.slice(part.start, part.end)} onFocus={event => { editorRef.current = event.currentTarget; editorSegmentStartRef.current = part.start }} onBlur={event => { cursorPositionRef.current = part.start + event.currentTarget.selectionStart }} onSelect={event => { cursorPositionRef.current = part.start + event.currentTarget.selectionStart }} onChange={event => { cursorPositionRef.current = part.start + event.currentTarget.selectionStart; updateDiaryTextSegment(part.start, part.end, event.target.value) }} placeholder={selected.content.length === 0 && selected.blocks?.length === 0 ? 'Start writing your thoughts…' : ''} spellCheck={spellCheck} style={{ fontSize: `${editorTextSize}px`, lineHeight: '48px' }} onKeyUp={event => { if (inlineDigDeeper && event.key === '.' && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) void handleInlineDigDeeper() }} />
+          : <div key={`preview-${index}`} className="notebook-formatted-preview" data-start={part.start} onClick={event => editFromPreview(event, part.start, selected.content.slice(part.start, part.end))} role="textbox" aria-label="Diary entry text, click to edit" aria-readonly="true" tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); cursorPositionRef.current = part.start; setEditingDiary(true); requestAnimationFrame(() => requestAnimationFrame(() => focusEditorAt(part.start))) } }}>{renderDiaryFormatting(selected.content.slice(part.start, part.end))}</div>
+        : <article id={`diary-question-block-${part.block.id}`} className="diary-question-block" key={part.block.id} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); reorderDiaryBlock(event.dataTransfer.getData('text/plain'), part.block.id) }}><header draggable onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', part.block.id) }} aria-label="Drag to move question block"><span aria-label="Dig deeper question" title="Dig deeper question"><Brain size={15} /></span><div><button type="button" aria-label={`Move question block up`} onClick={() => moveDiaryBlock(part.block.id, -1)}>Move up</button><button type="button" aria-label={`Move question block down`} onClick={() => moveDiaryBlock(part.block.id, 1)}>Move down</button><button type="button" className="diary-question-remove" aria-label="Remove question block" onClick={() => removeDiaryBlock(part.block.id)}><X size={14} /></button></div></header><textarea aria-label="Edit Dig deeper question" value={part.block.content} onChange={event => updateDiaryBlock(part.block.id, event.target.value)} rows={Math.min(2, Math.max(1, part.block.content.split('\n').length))} /></article>)}
+    </div>
     {saveError && <p className="diary-save-error" role="alert">Could not save this entry: {saveError}</p>}
     {dictationMessage && <span className="notebook-sr-status" role="status">{dictationMessage}</span>}
     {(selected.media?.length ?? 0) > 0 && <div className="diary-media-grid" aria-label="Entry attachments">{selected.media?.map(media => <figure className="diary-media-item" key={media.id}>
@@ -546,13 +869,18 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     {mediaUploadError && <p className="diary-save-error" role="alert">{mediaUploadError}</p>}
 
   </section>
-      {feedbackKind !== 'dig_deeper' && (feedback || feedbackError || feedbackAction) && <aside className="diary-ai-feedback" aria-live="polite"><div className="diary-ai-feedback-heading"><ArtificialIntelligence size={15} /><span>{feedbackAction ? 'Thinking about your entry…' : feedbackError ? 'A moment for reflection' : 'A different perspective'}</span></div>{feedback && <p>{feedback}</p>}{feedbackError && <p className="diary-ai-feedback-error" role="alert">{feedbackError}</p>}</aside>}
+      {(inlineDigDeeper && (inlinePrompt || feedbackError || feedbackAction === 'dig_deeper') || feedbackKind === 'dig_deeper' && !inlineDigDeeper && (feedback || feedbackError || feedbackAction) || feedbackKind !== 'dig_deeper' && (feedback || feedbackError || feedbackAction)) && createPortal(<div className="diary-ai-overlay-stack">
+        {feedbackKind === 'dig_deeper' && !inlineDigDeeper && (feedback || feedbackError || feedbackAction) && <aside className="diary-ai-feedback dig-deeper-modal" aria-live="polite"><div className="diary-ai-feedback-heading"><span className="diary-ai-feedback-title"><Brain size={15} />{feedbackAction ? 'Dig deeper · thinking…' : 'Dig deeper question'}</span><button type="button" className="diary-ai-feedback-close" aria-label="Close Dig deeper question" onClick={() => { feedbackRequestRef.current += 1; setFeedback(''); setFeedbackError(''); setFeedbackAction(null); setFeedbackKind(null) }}><X size={15} /></button></div><span className="dig-deeper-badge">Normal mode · one question for this entry</span>{feedback && <p>{feedback}</p>}{feedbackError && <p className="diary-ai-feedback-error" role="alert">{feedbackError}</p>}</aside>}
+        {feedbackKind !== 'dig_deeper' && (feedback || feedbackError || feedbackAction) && <aside className="diary-ai-feedback" aria-live="polite"><div className="diary-ai-feedback-heading"><span className="diary-ai-feedback-title"><ArtificialIntelligence size={15} />{feedbackAction ? 'Thinking about your entry…' : feedbackError ? 'A moment for reflection' : 'A different perspective'}</span><button type="button" className="diary-ai-feedback-close" aria-label="Close perspective" onClick={() => { feedbackRequestRef.current += 1; setFeedback(''); setFeedbackError(''); setFeedbackAction(null); setFeedbackKind(null) }}><X size={15} /></button></div>{feedback && <p>{feedback}</p>}{feedbackError && <p className="diary-ai-feedback-error" role="alert">{feedbackError}</p>}</aside>}
+        {inlineDigDeeper && (inlinePrompt || feedbackError || feedbackAction === 'dig_deeper') && <div className="diary-inline-prompt" role="region" aria-label="Dig deeper response" aria-live="polite"><div className="diary-inline-prompt-head"><span className="diary-inline-prompt-title"><Brain size={14} />{feedbackAction === 'dig_deeper' ? 'Inline dig deeper · thinking…' : 'Inline dig deeper'}</span><span className="inline-badge">INLINE MODE</span><div className="diary-inline-prompt-actions"><button type="button" className="diary-add-to-chat" disabled={!inlinePrompt.trim()} onClick={addQuestionToDiary}>Add to chat</button><button type="button" disabled={!inlinePrompt.trim() || pinnedQuestions.includes(inlinePrompt)} onClick={() => pinQuestion(inlinePrompt)}>{pinnedQuestions.includes(inlinePrompt) ? 'Added to side' : 'Add to side'}</button><button type="button" onClick={() => { setInlineDigDeeper(false); setInlinePrompt(''); setFeedbackError(''); setFeedbackKind(null); feedbackRequestRef.current += 1 }}>Close</button></div></div>{inlinePrompt && <p>{inlinePrompt}</p>}{feedbackError && <p className="diary-ai-feedback-error" role="alert">{feedbackError}</p>}</div>}
+      </div>, document.body)}
+      {pinnedQuestions.length > 0 && createPortal(<aside className="diary-pinned-questions" aria-label="Questions to return to"><div className="diary-pinned-questions-heading"><Brain size={15} /><span>Questions to return to</span></div><ul>{pinnedQuestions.map((question, index) => <li key={`${index}-${question}`}><p>{question}</p><button type="button" aria-label={`Remove saved question ${index + 1}`} onClick={() => setPinnedQuestions(current => current.filter((_, itemIndex) => itemIndex !== index))}><X size={14} /></button></li>)}</ul></aside>, document.body)}
 
-    <div className="notebook-toolbar" role="toolbar" aria-label="Diary writing tools">
-      <div className="notebook-ai-actions" role="group" aria-label="AI reflection tools"><button type="button" className={inlineDigDeeper ? 'is-active' : ''} onClick={() => { void toggleInlineDigDeeper() }} title="Toggle inline dig deeper" aria-pressed={inlineDigDeeper}><Brain size={16} /><span>{inlineDigDeeper ? 'Inline on' : 'Dig deeper'}</span></button><button type="button" onClick={() => requestFeedback('get_perspective')} disabled={feedbackAction !== null} title="Get perspective"><Compass size={16} /><span>{feedbackAction === 'get_perspective' ? 'Thinking…' : 'Get perspective'}</span></button></div>
-      <span className="notebook-tool-divider" aria-hidden="true" /><div className="notebook-tool-group" role="group" aria-label="Notebook editing tools"><button type="button" title="Underline" aria-label="Underline selection" onClick={() => addFormatting('<u>', '</u>')}><Underline size={17} /></button><button type="button" title="Bulleted list" aria-label="Insert bulleted list" onClick={insertList}><List size={18} /></button><button type="button" title="Code" aria-label="Wrap in code marks" onClick={() => addFormatting('`')}><Code2 size={17} /></button><button type="button" title="Undo latest voice transcription" aria-label="Undo latest voice transcription" disabled={!canUndoDictation || lastDictationInsertionRef.current?.entryId !== selected.id} onClick={undoLastDictation}><RotateCcw size={17} /></button></div>
+    {createPortal(<div className="notebook-toolbar" role="toolbar" aria-label="Diary writing tools">
+      <div className="notebook-ai-actions" role="group" aria-label="AI reflection tools" onMouseDown={event => event.preventDefault()}><div className="notebook-ai-tooltip-wrapper" onMouseEnter={() => setShowShortcuts(true)} onMouseLeave={() => setShowShortcuts(false)} onFocus={() => setShowShortcuts(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowShortcuts(false) }}><button type="button" className={inlineDigDeeper ? 'is-active inline-mode' : ''} onClick={() => { void toggleInlineDigDeeper() }} title={inlineDigDeeper ? `Exit inline mode (${shortcutInline})` : `Inline Dig Deeper (${shortcutInline}) · normal Dig deeper (${shortcutDigDeeper})`} aria-pressed={inlineDigDeeper} aria-describedby={showShortcuts ? 'notebook-ai-shortcuts' : undefined}><Brain size={16} /><span>{inlineDigDeeper ? 'Inline mode' : 'Dig deeper'}</span>{inlineDigDeeper && <span className="inline-badge">INLINE</span>}</button>{showShortcuts && <div id="notebook-ai-shortcuts" className="notebook-ai-shortcuts-tooltip" role="tooltip"><div><kbd>{shortcutDigDeeper}</kbd><span>Dig deeper</span></div><div><kbd>{shortcutInline}</kbd><span>Inline Dig Deeper</span></div><div><kbd>{shortcutPerspective}</kbd><span>Get perspective</span></div></div>}</div><button type="button" onClick={() => requestFeedback('get_perspective')} disabled={feedbackAction !== null} title={`Get perspective (${shortcutPerspective})`}><Compass size={16} /><span>{feedbackAction === 'get_perspective' ? 'Thinking…' : 'Get perspective'}</span></button></div>
+      <span className="notebook-tool-divider" aria-hidden="true" /><div className="notebook-tool-group" role="group" aria-label="Notebook editing tools" onMouseDown={event => event.preventDefault()}><button type="button" title="Underline" aria-label="Underline selection" onClick={() => addFormatting('<u>', '</u>')}><Underline size={17} /></button><button type="button" title="Bulleted list" aria-label="Insert bulleted list" onClick={insertList}><List size={18} /></button><button type="button" title="Code" aria-label="Wrap in code marks" onClick={() => addFormatting('`')}><Code2 size={17} /></button><button type="button" title="Undo latest voice transcription" aria-label="Undo latest voice transcription" disabled={!canUndoDictation || lastDictationInsertionRef.current?.entryId !== selected.id} onClick={undoLastDictation}><RotateCcw size={17} /></button></div>
       <span className="notebook-tool-spacer" /><label className={`notebook-attach${uploadingMedia ? ' is-uploading' : ''}`} title="Attach photos or videos" aria-label="Attach photos or videos"><Paperclip size={16} /><span>{uploadingMedia ? 'Uploading…' : 'Photo / video'}</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple disabled={uploadingMedia} onChange={event => { void handleMediaUpload(event.target.files); event.currentTarget.value = '' }} /></label><span className="notebook-tool-divider notebook-attach-divider" aria-hidden="true" /><button type="button" className={`notebook-mic ${dictating ? 'is-listening' : ''}`} title={dictating ? 'Stop live dictation' : 'Start live dictation'} aria-label={dictating ? 'Stop live dictation — microphone on' : 'Start live dictation — microphone off'} aria-pressed={dictating} onClick={() => dictating ? stopDictation() : startDictation()}>{dictating ? <Mic size={17} /> : <MicOff size={17} />}<span className="notebook-mic-label" aria-hidden="true">{dictating ? 'Listening' : 'Mic off'}</span></button>
-    </div>
+    </div>, document.body)}
   </>
 
   return <section className="page-content diary-library">

@@ -1,5 +1,8 @@
 import json
+import math
+import re
 import sqlite3
+from collections import Counter
 
 import numpy as np
 from mcp.server.mcpserver import MCPServer
@@ -97,7 +100,7 @@ async def vector_search(query: str, top_k: int = 5, min_score: float = 0.2) -> l
                     "date": entry["created_at"][:10],
                     "title": entry.get("title") or "",
                     "score": score,
-                    "snippet": (entry.get("summary") or entry["text"])[:MAX_SNIPPET],
+                    "snippet": (entry.get("text") or entry.get("summary") or "")[:MAX_SNIPPET],
                 }
             )
             if len(hits) >= top_k:
@@ -145,9 +148,66 @@ def search_entries(query: str, limit: int = 10) -> list[TextContent]:
                     "id": entry["id"],
                     "date": entry["created_at"][:10],
                     "title": entry.get("title") or "",
-                    "snippet": (entry.get("summary") or entry["text"])[:MAX_SNIPPET],
+                    "snippet": (entry.get("text") or entry.get("summary") or "")[:MAX_SNIPPET],
                 }
                 for entry in results
+            ]
+        )
+    )
+
+
+@server.tool(
+    name="bm25_search",
+    description="Search journal entries by exact words using BM25 relevance ranking. Returns matching entries ranked by lexical relevance; use alongside vector_search for direct, agent-free journal search.",
+)
+def bm25_search(query: str, top_k: int = 10) -> list[TextContent]:
+    terms = list(dict.fromkeys(re.findall(r"\w+", (query or "").lower())))
+    if not terms:
+        return _text("[]")
+    top_k = max(1, min(int(top_k), 30))
+    with _ro_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, created_at, title, COALESCE(NULLIF(text,''), summary, '') AS body FROM entries"
+        ).fetchall()
+    documents = []
+    for row in rows:
+        title = row["title"] or ""
+        body = row["body"] or ""
+        tokens = re.findall(r"\w+", f"{title} {body}".lower())
+        documents.append((row, Counter(tokens), len(tokens)))
+    if not documents:
+        return _text("[]")
+
+    count = len(documents)
+    average_length = sum(length for _, _, length in documents) / count or 1
+    document_frequency = {
+        term: sum(1 for _, frequencies, _ in documents if frequencies[term])
+        for term in terms
+    }
+    ranked = []
+    for row, frequencies, length in documents:
+        score = 0.0
+        for term in terms:
+            frequency = frequencies[term]
+            if not frequency:
+                continue
+            inverse_frequency = math.log(1 + (count - document_frequency[term] + 0.5) / (document_frequency[term] + 0.5))
+            score += inverse_frequency * (frequency * 2.5) / (frequency + 1.5 * (1 - 0.75 + 0.75 * length / average_length))
+        if score > 0:
+            body = row["body"] or ""
+            ranked.append((score, row, body))
+    ranked.sort(key=lambda item: (item[0], item[1]["created_at"], item[1]["id"]), reverse=True)
+    return _text(
+        _dump(
+            [
+                {
+                    "id": row["id"],
+                    "date": row["created_at"][:10],
+                    "title": row["title"] or "",
+                    "score": score,
+                    "snippet": (body or row["title"] or "")[:MAX_SNIPPET],
+                }
+                for score, row, body in ranked[:top_k]
             ]
         )
     )
@@ -179,21 +239,24 @@ def related_entries(entry_id: int) -> list[TextContent]:
     description="Summarize journal counts, date range, popular tags and entities, and mood distribution. Use for questions about overall mood or journaling frequency.",
 )
 def journal_stats() -> list[TextContent]:
-    with _ro_conn() as conn:
-        totals = conn.execute("SELECT COUNT(*) AS count, MIN(created_at) AS first, MAX(created_at) AS last FROM entries").fetchone()
-        tags = conn.execute(
-            "SELECT t.name,COUNT(*) AS count FROM tags t JOIN entry_tags et ON et.tag_id=t.id "
-            "GROUP BY t.id ORDER BY count DESC,t.name LIMIT 10"
-        ).fetchall()
-        entities = conn.execute(
-            "SELECT n.name,n.type,COUNT(*) AS count FROM entities n "
-            "JOIN entry_entities ee ON ee.entity_id=n.id GROUP BY n.id "
-            "ORDER BY count DESC,n.name LIMIT 10"
-        ).fetchall()
-        moods = conn.execute(
-            "SELECT mood,COUNT(*) AS count FROM entries WHERE mood IS NOT NULL "
-            "GROUP BY mood ORDER BY count DESC,mood"
-        ).fetchall()
+    try:
+        with _ro_conn() as conn:
+            totals = conn.execute("SELECT COUNT(*) AS count, MIN(created_at) AS first, MAX(created_at) AS last FROM entries").fetchone()
+            tags = conn.execute(
+                "SELECT t.name,COUNT(*) AS count FROM tags t JOIN entry_tags et ON et.tag_id=t.id "
+                "GROUP BY t.id ORDER BY count DESC,t.name LIMIT 10"
+            ).fetchall()
+            entities = conn.execute(
+                "SELECT n.name,n.type,COUNT(*) AS count FROM entities n "
+                "JOIN entry_entities ee ON ee.entity_id=n.id GROUP BY n.id "
+                "ORDER BY count DESC,n.name LIMIT 10"
+            ).fetchall()
+            moods = conn.execute(
+                "SELECT mood,COUNT(*) AS count FROM entries WHERE mood IS NOT NULL "
+                "GROUP BY mood ORDER BY count DESC,mood"
+            ).fetchall()
+    except sqlite3.Error:
+        return _text(_dump({"error": "Journal overview is temporarily unavailable."}))
     return _text(
         _dump(
             {

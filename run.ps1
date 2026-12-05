@@ -55,7 +55,8 @@ try {
     }
     if (-not $backendReady) { throw "Backend did not become ready. See $backendLog" }
 
-    $frontendProcess = Start-Process -FilePath 'npm' -ArgumentList @('run', 'dev', '--', '--host', '127.0.0.1', '--strictPort') -WorkingDirectory $frontendDir -RedirectStandardOutput $frontendLog -RedirectStandardError $frontendErrorLog -PassThru -WindowStyle Hidden
+    $npm = Get-Command npm.cmd -ErrorAction Stop
+    $frontendProcess = Start-Process -FilePath $npm.Source -ArgumentList @('run', 'dev', '--', '--host', '127.0.0.1', '--strictPort') -WorkingDirectory $frontendDir -RedirectStandardOutput $frontendLog -RedirectStandardError $frontendErrorLog -PassThru -WindowStyle Hidden
     $frontendReady = $false
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         if ($frontendProcess.HasExited) { throw "Frontend stopped during startup. See $frontendLog" }

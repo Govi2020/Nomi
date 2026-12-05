@@ -1,5 +1,5 @@
-import type { DiaryEntry, DiaryMedia, Memory } from '../types'
-import { apiClient, resolveApiUrl } from './apiClient'
+import type { DiaryBlock, DiaryEntry, DiaryMedia, Memory } from '../types'
+import { apiClient } from './apiClient'
 import { transcribePcm } from './localTranscriptionService'
 
 const memories: Memory[] = [
@@ -16,6 +16,7 @@ interface ApiDiaryEntry {
   created_at: string
   title: string | null
   text: string
+  blocks?: DiaryBlock[]
   mood: string | null
   mood_score: number | null
   energy: string | null
@@ -27,21 +28,26 @@ interface ApiDiaryEntry {
 const draftEntryIds = new Map<string, string>()
 let diarySaveQueue: Promise<void> = Promise.resolve()
 
-function fromApiDiaryEntry(entry: ApiDiaryEntry): DiaryEntry {
+async function fromApiDiaryEntry(entry: ApiDiaryEntry): Promise<DiaryEntry> {
   const createdAt = new Date(entry.created_at)
+  const media = await Promise.all((entry.media ?? []).map(async item => ({
+    ...item,
+    url: await apiClient.mediaUrl(item.url),
+  })))
   return {
     id: String(entry.id),
     date: new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(createdAt),
     createdAt: entry.created_at,
     title: entry.title ?? '',
     content: entry.text,
+    blocks: entry.blocks ?? [],
     mood: entry.mood ?? 'Thoughtful',
     moodScore: entry.mood_score,
     energy: entry.energy ?? 'Steady',
     topics: entry.tags,
     people: entry.entities.map(entity => entity.name),
     memoryIds: [],
-    media: (entry.media ?? []).map(media => ({ ...media, url: resolveApiUrl(media.url) })),
+    media,
   }
 }
 
@@ -53,6 +59,7 @@ function saveDiaryEntryApi(entry: DiaryEntry, source = 'text') {
     if (entryId) {
       saved = await apiClient.put<ApiDiaryEntry>(`/api/entries/${entryId}`, {
         text: entry.content,
+        blocks: entry.blocks ?? [],
         title: entry.title,
         mood: entry.mood,
         mood_score: entry.moodScore ?? null,
@@ -62,6 +69,7 @@ function saveDiaryEntryApi(entry: DiaryEntry, source = 'text') {
     } else {
       const response = await apiClient.post<{ entry: ApiDiaryEntry }>('/api/entries', {
         text: entry.content,
+        blocks: entry.blocks ?? [],
         title: entry.title,
         source,
         mood: entry.mood,
@@ -109,12 +117,15 @@ async function loadAllDiaryEntries() {
     if (page.length < limit) break
     offset += page.length
   }
-  return entries.map(fromApiDiaryEntry)
+  return Promise.all(entries.map(fromApiDiaryEntry))
 }
 
 export const memoryService = {
   uploadDiaryMedia(file: File) {
-    return apiClient.upload<DiaryMedia>('/api/media/upload', file).then(media => ({ ...media, url: resolveApiUrl(media.url) }))
+    return apiClient.upload<DiaryMedia>('/api/media/upload', file).then(async media => ({
+      ...media,
+      url: await apiClient.mediaUrl(media.url),
+    }))
   },
   async getMemories() { await delay(); return memories },
   async getMemory(id: string) { await delay(); return memories.find(item => item.id === id) ?? memories[0] },

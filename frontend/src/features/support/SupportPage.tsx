@@ -5,6 +5,7 @@ import { PageHeading } from '../../components/PageHeading'
 import { energyOptions, moodOptions, type UserPreferences } from '../../services/userPreferences'
 import { clinicalReportService, type ClinicalReport } from '../../services/clinicalReportService'
 import { apiClient } from '../../services/apiClient'
+import { isTauri } from '@tauri-apps/api/core'
 import { colorThemes, type ThemeId } from '../../theme'
 
 type SupportPerson = {
@@ -214,9 +215,16 @@ export function SupportPage({ page, theme, onThemeChange, preferences, onPrefere
         <label className="settings-check"><input type="checkbox" checked={preferences.spellCheck} onChange={event => onPreferenceChange({ spellCheck: event.target.checked })} /><span><b>Spell check while writing</b><small>Use your browser’s spelling suggestions in the diary editor.</small></span></label>
       </section>
       <section className="settings-section" aria-labelledby="settings-voice">
-        <div className="settings-section-heading"><h2 id="settings-voice">Voice and dictation</h2><p>Diary dictation and Talk speech input both use local Whisper transcription in this browser. Talk sends the transcript to your configured backend for a reply. Spoken replies use the Kokoro American English voice in your browser.</p></div>
+        <div className="settings-section-heading"><h2 id="settings-voice">Voice and dictation</h2><p>Diary dictation uses Whisper on this device. Talk to Me uses your selected speech model. Spoken replies use Kokoro on this device.</p></div>
         <label className="settings-check"><input type="checkbox" checked={preferences.voiceReplies} onChange={event => onPreferenceChange({ voiceReplies: event.target.checked })} /><span><b>Speak replies in Talk to Me</b><small>Voice replies can also be muted directly from the Talk to Me page.</small></span></label>
+        <div className="settings-control-row"><label htmlFor="speech-to-text-model">Speech-to-text model in Talk to Me</label><select id="speech-to-text-model" value={preferences.speechToTextModel} onChange={event => onPreferenceChange({ speechToTextModel: event.target.value as UserPreferences['speechToTextModel'] })}><option value="parakeet-ctc">Parakeet 0.6B (default)</option><option value="whisper">Whisper</option><option value="nemotron" disabled={!isTauri() || !/Windows/i.test(navigator.userAgent)}>Nemotron 3.5 (English · Windows desktop)</option></select></div>
         <div className="settings-control-row settings-rate-row"><label htmlFor="speech-rate">Speaking pace</label><select id="speech-rate" value={preferences.speechRate} onChange={event => onPreferenceChange({ speechRate: Number(event.target.value) })}><option value={0.85}>Slower</option><option value={0.94}>Natural</option><option value={1.05}>Faster</option></select></div>
+      </section>
+      <section className="settings-section" aria-labelledby="settings-ai-journaling">
+        <div className="settings-section-heading"><h2 id="settings-ai-journaling">AI and journaling</h2><p>Choose how your diary and conversations can support you.</p></div>
+        <label className="settings-check"><input type="checkbox" checked={preferences.useMemoryForDigDeeper} onChange={event => onPreferenceChange({ useMemoryForDigDeeper: event.target.checked })} /><span><b>Use diary context for Dig deeper</b><small>When needed, earlier entries can help make a reflection question more specific.</small></span></label>
+        <label className="settings-check"><input type="checkbox" checked={preferences.autoJournalTalk} onChange={event => onPreferenceChange({ autoJournalTalk: event.target.checked })} /><span><b>Save Talk to Me in your diary</b><small>Keep one editable diary entry for each day and update it as your conversation continues.</small></span></label>
+        <label className="settings-check"><input type="checkbox" checked={preferences.autoGenerateMood} onChange={event => onPreferenceChange({ autoGenerateMood: event.target.checked })} /><span><b>Automatically generate mood and other variables</b><small>AI infers mood, energy, and mood score from your writing. This hides the manual selectors.</small></span></label>
       </section>
       <section className="settings-section settings-data" aria-labelledby="settings-data">
         <div className="settings-section-heading"><h2 id="settings-data">Your diary data</h2><p>{diaryCount} {diaryCount === 1 ? 'entry' : 'entries'} saved. Export a copy or remove all diary entries from this journal. Ask AI chat history is kept.</p></div>

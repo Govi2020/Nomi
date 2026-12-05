@@ -3,6 +3,7 @@ import { apiClient } from './apiClient'
 export interface TalkMessage {
   role: 'user' | 'assistant'
   content: string
+  local_date?: string
 }
 
 export type TalkEvent =
@@ -15,11 +16,12 @@ export async function streamTalk(
   messages: TalkMessage[],
   onEvent: (event: TalkEvent) => void,
   signal: AbortSignal,
+  options: { autoJournal: boolean; localDate: string; sessionId: string },
 ) {
   const response = await apiClient.request('/api/talk/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ messages, auto_journal: options.autoJournal, local_date: options.localDate, session_id: options.sessionId }),
     signal,
   })
   if (!response.body) throw new Error('Streaming responses are not supported in this browser.')
