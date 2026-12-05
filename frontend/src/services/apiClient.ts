@@ -157,9 +157,11 @@ export const apiClient = {
   },
 }
 
-window.addEventListener('beforeunload', () => {
-  for (const objectUrl of mediaObjectUrls.values()) {
-    void objectUrl.then(url => URL.revokeObjectURL(url)).catch(() => undefined)
-  }
-  mediaObjectUrls.clear()
-})
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    for (const objectUrl of mediaObjectUrls.values()) {
+      void objectUrl.then(url => URL.revokeObjectURL(url)).catch(() => undefined)
+    }
+    mediaObjectUrls.clear()
+  })
+}
