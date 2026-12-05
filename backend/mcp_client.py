@@ -97,8 +97,8 @@ async def call_tool(name, arguments):
     except Exception:
         await reset()
         raise
-    output = "\n".join(text for block in result.content if (text := getattr(block, "text", None)))
-    if result.isError:
+    output = "\n".join(text for block in getattr(result, "content", []) if (text := getattr(block, "text", None)))
+    if getattr(result, "is_error", getattr(result, "isError", False)):
         raise RuntimeError(output or f"Journal lookup '{name}' failed")
     return output
 
