@@ -1,7 +1,7 @@
 import { env } from '@huggingface/transformers'
 import { apiClient } from './apiClient'
-import wasmModuleUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs?url'
-import wasmBinaryUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm?url'
+import wasmModuleUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url'
+import wasmBinaryUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url'
 
 Object.assign(env.backends.onnx, {
   wasm: {
@@ -15,6 +15,7 @@ Object.assign(env.backends.onnx, {
 
 env.useBrowserCache = false
 env.useCustomCache = true
+env.useWasmCache = true
 
 async function persistModelResponse(key: string, response: Response) {
   const contentType = response.headers.get('content-type') ?? 'application/octet-stream'
