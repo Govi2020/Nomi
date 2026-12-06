@@ -4,19 +4,20 @@ const MODEL_ID = 'Xenova/trocr-base-handwritten'
 const MODEL_REVISION = 'e301d1c4c4d4ece88f164518eb7aee07062eaca2'
 const MODEL_READY_KEY = `nomi-model-ready:${MODEL_ID}@${MODEL_REVISION}`
 type ProgressHandler = (message: string) => void
-type ModelProgress = { status?: string; progress?: number; file?: string; name?: string }
+type ModelProgress = { status?: string; progress?: number }
 type OcrPipeline = (image: HTMLCanvasElement, options?: { max_new_tokens: number; no_repeat_ngram_size: number; repetition_penalty: number; use_cache: boolean }) => Promise<Array<{ generated_text: string }> | { generated_text: string }>
 
 let pipelinePromise: Promise<OcrPipeline> | null = null
 
 async function createPipeline(onProgress: ProgressHandler): Promise<OcrPipeline> {
   const { pipeline } = await import('@huggingface/transformers')
-  const progress_callback = ({ status, progress, file, name }: ModelProgress) => {
-    onProgress(typeof progress === 'number'
-      ? `Downloading handwriting model: ${Math.round(progress)}%`
-      : status === 'initiate' ? `Preparing ${file ?? name ?? 'handwriting model'}…` : 'Preparing handwriting model…')
+  const progress_callback = ({ status, progress }: ModelProgress) => {
+    if (status === 'progress_total' && typeof progress === 'number') {
+      onProgress(`Downloading handwriting model: ${Math.round(progress)}%`)
+    } else if (status === 'initiate') {
+      onProgress('Preparing handwriting model files…')
+    }
   }
-  // The combined decoder fails ONNX session validation; onnxRuntime routes its q8 file to the separate decoder.
   const recognizer = await pipeline('image-to-text', MODEL_ID, {
     dtype: 'q8',
     device: 'wasm',

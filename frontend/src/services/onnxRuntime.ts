@@ -1,15 +1,13 @@
 import { env } from '@huggingface/transformers'
+import { env as onnxEnv } from 'onnxruntime-web/webgpu'
 import { apiClient } from './apiClient'
 import wasmModuleUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url'
 import wasmBinaryUrl from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url'
 
-Object.assign(env.backends.onnx, {
-  wasm: {
-    ...env.backends.onnx.wasm,
-    wasmPaths: {
-      mjs: wasmModuleUrl,
-      wasm: wasmBinaryUrl,
-    },
+Object.assign(onnxEnv.wasm, {
+  wasmPaths: {
+    mjs: wasmModuleUrl,
+    wasm: wasmBinaryUrl,
   },
 })
 
