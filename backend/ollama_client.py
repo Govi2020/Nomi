@@ -64,7 +64,8 @@ def is_starting():
 def _can_start_local_ollama():
     try:
         host = urlsplit(config.OLLAMA_HOST)
-        return host.scheme in {"http", "https"} and host.hostname in {"127.0.0.1", "localhost", "::1"} and (host.port or 11434) == 11434
+        port = host.port or 11434
+        return host.scheme in {"http", "https"} and host.hostname in {"127.0.0.1", "localhost", "::1"} and 1024 <= port <= 65535
     except ValueError:
         return False
 
@@ -87,6 +88,7 @@ async def ensure_running():
             environment = os.environ.copy()
             host = urlsplit(config.OLLAMA_HOST)
             environment["OLLAMA_HOST"] = f"{host.hostname}:{host.port or 11434}"
+            environment["OLLAMA_MODELS"] = str(config.OLLAMA_MODELS_DIR)
             options = {
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,

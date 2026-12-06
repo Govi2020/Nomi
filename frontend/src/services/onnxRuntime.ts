@@ -15,45 +15,39 @@ Object.assign(env.backends.onnx, {
 
 env.useBrowserCache = false
 env.useCustomCache = true
-const WEBVIEW_MODEL_CACHE = 'nomi-local-models-v1'
-
-async function cacheInWebView(key: string, response: Response) {
-  if (typeof caches === 'undefined') return
-  try {
-    const cache = await caches.open(WEBVIEW_MODEL_CACHE)
-    await cache.put(key, response.clone())
-  } catch {
-    // A browser cache quota can be unavailable; the backend cache is also tried.
-  }
-}
 
 async function persistModelResponse(key: string, response: Response) {
   const contentType = response.headers.get('content-type') ?? 'application/octet-stream'
-  await Promise.allSettled([
-    cacheInWebView(key, response),
-    (async () => {
-      const body = response.clone().body ?? await response.clone().arrayBuffer()
-      await apiClient.request(
-        `/api/model-cache?key=${encodeURIComponent(key)}&content_type=${encodeURIComponent(contentType)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body,
-          duplex: 'half',
-        } as RequestInit & { duplex: 'half' },
-      )
-    })(),
-  ])
+  try {
+    const body = response.clone().body ?? await response.clone().arrayBuffer()
+    await apiClient.request(
+      `/api/model-cache?key=${encodeURIComponent(key)}&content_type=${encodeURIComponent(contentType)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body,
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' },
+    )
+  } catch {
+    // Keep model loading available if persistent app-data storage is temporarily unavailable.
+  }
 }
 
-async function matchWebViewCache(key: string) {
+async function matchLegacyModel(key: string) {
   if (typeof caches === 'undefined') return undefined
-  try {
-    const cache = await caches.open(WEBVIEW_MODEL_CACHE)
-    return await cache.match(key)
-  } catch {
-    return undefined
+  for (const name of new Set(['nomi-local-models-v1', env.cacheKey])) {
+    try {
+      const response = await (await caches.open(name)).match(key)
+      if (response) {
+        await persistModelResponse(key, response.clone())
+        return response
+      }
+    } catch {
+      // Continue checking older browser caches; new downloads use the app-data folder.
+    }
   }
+  return undefined
 }
 
 env.customCache = {
@@ -61,15 +55,17 @@ env.customCache = {
     try {
       return await apiClient.request(`/api/model-cache?key=${encodeURIComponent(key)}`)
     } catch {
-      const browserCached = await matchWebViewCache(key)
-      if (browserCached) return browserCached
-      if (key.includes('/Xenova/trocr-base-handwritten/resolve/') && key.endsWith('/onnx/decoder_model_merged_quantized.onnx')) {
+      const isTrocrMergedDecoder = key.includes('/Xenova/trocr-base-handwritten/resolve/') && key.endsWith('/onnx/decoder_model_merged_quantized.onnx')
+      if (isTrocrMergedDecoder) {
         const decoderUrl = key.replace('/decoder_model_merged_quantized.onnx', '/decoder_model_quantized.onnx')
         try {
           return await apiClient.request(`/api/model-cache?key=${encodeURIComponent(decoderUrl)}`)
         } catch {
-          const decoderCached = await matchWebViewCache(decoderUrl)
-          if (decoderCached) return decoderCached
+          const legacyDecoder = await matchLegacyModel(decoderUrl)
+          if (legacyDecoder) {
+            void persistModelResponse(key, legacyDecoder.clone())
+            return legacyDecoder
+          }
           try {
             const response = await fetch(decoderUrl)
             if (response.ok) {
@@ -81,7 +77,7 @@ env.customCache = {
           }
         }
       }
-      return undefined
+      return isTrocrMergedDecoder ? undefined : matchLegacyModel(key)
     }
   },
   async put(key, response) {

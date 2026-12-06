@@ -138,11 +138,13 @@ fn install_nemotron() -> Result<PathBuf, String> {
     nemotron_executable()
 }
 
-fn nemotron_model_cache_dir() -> Result<PathBuf, String> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .ok_or_else(|| "Could not locate your Windows user data folder.".to_owned())?;
-    let path = local.join("NeMoSpeech").join("models");
+fn nemotron_model_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Could not locate Nomi's model folder: {error}"))?
+        .join("models")
+        .join("nemospeech");
     fs::create_dir_all(&path)
         .map_err(|error| format!("Could not prepare the Nemotron model folder: {error}"))?;
     Ok(path)
@@ -166,7 +168,7 @@ fn nemotron_ready(port: u16) -> bool {
         && (response.starts_with(b"HTTP/1.1 200") || response.starts_with(b"HTTP/1.0 200"))
 }
 
-fn ensure_nemotron(manager: &NemotronManager) -> Result<(PathBuf, u16), String> {
+fn ensure_nemotron(app: &AppHandle, manager: &NemotronManager) -> Result<(PathBuf, u16), String> {
     let mut active = lock(&manager.process);
     if let Some((child, port)) = active.as_mut() {
         if child.try_wait().ok().flatten().is_none() && nemotron_ready(*port) {
@@ -181,7 +183,7 @@ fn ensure_nemotron(manager: &NemotronManager) -> Result<(PathBuf, u16), String> 
         Ok(path) => path,
         Err(_) => install_nemotron()?,
     };
-    let model_cache = nemotron_model_cache_dir()?;
+    let model_cache = nemotron_model_cache_dir(app)?;
     let port = pick_loopback_port()?;
     let port_text = port.to_string();
     let origin = if cfg!(debug_assertions) {
@@ -582,11 +584,8 @@ fn spawn_backend(
             .app_local_data_dir()
             .map_err(|error| error.to_string())?
     };
-    let model_cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("Could not locate the local model folder: {error}"))?
-        .join("models");
+    let model_cache_dir = data_dir.join("models");
+    let ollama_models_dir = model_cache_dir.join("ollama");
     let working_dir = if cfg!(debug_assertions) {
         root.clone()
     } else {
@@ -596,6 +595,8 @@ fn spawn_backend(
         .map_err(|error| format!("Could not create app data directory: {error}"))?;
     fs::create_dir_all(&model_cache_dir)
         .map_err(|error| format!("Could not create the local model folder: {error}"))?;
+    fs::create_dir_all(&ollama_models_dir)
+        .map_err(|error| format!("Could not create the Ollama model folder: {error}"))?;
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create app log directory: {error}"))?;
@@ -641,6 +642,8 @@ fn spawn_backend(
         .env("NOMI_PORT", &port_text)
         .env("NOMI_DATA_DIR", data_dir)
         .env("NOMI_MODEL_CACHE_DIR", model_cache_dir)
+        .env("OLLAMA_HOST", "http://127.0.0.1:11435")
+        .env("OLLAMA_MODELS", ollama_models_dir)
         .env("NOMI_INSTANCE_ID", &instance)
         .env("NOMI_APP_VERSION", app.package_info().version.to_string())
         .stdin(Stdio::piped())
@@ -811,11 +814,12 @@ fn on_exit(manager: &BackendManager) {
 
 #[tauri::command]
 async fn ensure_nemotron_speech(
+    app: AppHandle,
     manager: State<'_, Arc<NemotronManager>>,
 ) -> Result<String, String> {
     let manager = manager.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ensure_nemotron(&manager).map(|(_, port)| format!("http://127.0.0.1:{port}"))
+        ensure_nemotron(&app, &manager).map(|(_, port)| format!("http://127.0.0.1:{port}"))
     })
     .await
     .map_err(|error| format!("Could not prepare speech recognition: {error}"))?
