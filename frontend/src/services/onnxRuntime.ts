@@ -56,29 +56,7 @@ env.customCache = {
     try {
       return await apiClient.request(`/api/model-cache?key=${encodeURIComponent(key)}`)
     } catch {
-      const isTrocrMergedDecoder = key.includes('/Xenova/trocr-base-handwritten/resolve/') && key.endsWith('/onnx/decoder_model_merged_quantized.onnx')
-      if (isTrocrMergedDecoder) {
-        const decoderUrl = key.replace('/decoder_model_merged_quantized.onnx', '/decoder_model_quantized.onnx')
-        try {
-          return await apiClient.request(`/api/model-cache?key=${encodeURIComponent(decoderUrl)}`)
-        } catch {
-          const legacyDecoder = await matchLegacyModel(decoderUrl)
-          if (legacyDecoder) {
-            void persistModelResponse(key, legacyDecoder.clone())
-            return legacyDecoder
-          }
-          try {
-            const response = await fetch(decoderUrl)
-            if (response.ok) {
-              void persistModelResponse(key, response)
-              return response
-            }
-          } catch {
-            // The model loader can report the remote download failure.
-          }
-        }
-      }
-      return isTrocrMergedDecoder ? undefined : matchLegacyModel(key)
+      return matchLegacyModel(key)
     }
   },
   async put(key, response) {

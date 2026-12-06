@@ -23,8 +23,8 @@ async function createPipeline(onProgress: ProgressHandler): Promise<OcrPipeline>
     revision: MODEL_REVISION,
     progress_callback,
   })
-  return async image => {
-    const result = await recognizer(image)
+  return async (image, options) => {
+    const result = await recognizer(image, options)
     return result as Array<{ generated_text: string }> | { generated_text: string }
   }
 }
