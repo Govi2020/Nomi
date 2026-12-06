@@ -88,7 +88,6 @@ async def ensure_running():
             environment = os.environ.copy()
             host = urlsplit(config.OLLAMA_HOST)
             environment["OLLAMA_HOST"] = f"{host.hostname}:{host.port or 11434}"
-            environment["OLLAMA_MODELS"] = str(config.OLLAMA_MODELS_DIR)
             options = {
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,

@@ -8,7 +8,6 @@ AUDIO_DIR = DATA_DIR / "audio"
 MEDIA_DIR = DATA_DIR / "media"
 LOG_DIR = DATA_DIR / "logs"
 MODEL_CACHE_DIR = Path(os.environ.get("NOMI_MODEL_CACHE_DIR", DATA_DIR / "models"))
-OLLAMA_MODELS_DIR = Path(os.environ.get("OLLAMA_MODELS", MODEL_CACHE_DIR / "ollama"))
 
 HOST = os.environ.get("NOMI_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NOMI_PORT", "8000"))
@@ -32,4 +31,3 @@ def ensure_dirs():
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    OLLAMA_MODELS_DIR.mkdir(parents=True, exist_ok=True)

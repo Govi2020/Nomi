@@ -585,7 +585,6 @@ fn spawn_backend(
             .map_err(|error| error.to_string())?
     };
     let model_cache_dir = data_dir.join("models");
-    let ollama_models_dir = model_cache_dir.join("ollama");
     let working_dir = if cfg!(debug_assertions) {
         root.clone()
     } else {
@@ -595,8 +594,6 @@ fn spawn_backend(
         .map_err(|error| format!("Could not create app data directory: {error}"))?;
     fs::create_dir_all(&model_cache_dir)
         .map_err(|error| format!("Could not create the local model folder: {error}"))?;
-    fs::create_dir_all(&ollama_models_dir)
-        .map_err(|error| format!("Could not create the Ollama model folder: {error}"))?;
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create app log directory: {error}"))?;
@@ -642,8 +639,6 @@ fn spawn_backend(
         .env("NOMI_PORT", &port_text)
         .env("NOMI_DATA_DIR", data_dir)
         .env("NOMI_MODEL_CACHE_DIR", model_cache_dir)
-        .env("OLLAMA_HOST", "http://127.0.0.1:11435")
-        .env("OLLAMA_MODELS", ollama_models_dir)
         .env("NOMI_INSTANCE_ID", &instance)
         .env("NOMI_APP_VERSION", app.package_info().version.to_string())
         .stdin(Stdio::piped())
