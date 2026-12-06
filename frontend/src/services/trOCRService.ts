@@ -5,7 +5,7 @@ const MODEL_REVISION = 'e301d1c4c4d4ece88f164518eb7aee07062eaca2'
 const MODEL_READY_KEY = `nomi-model-ready:${MODEL_ID}@${MODEL_REVISION}`
 type ProgressHandler = (message: string) => void
 type ModelProgress = { status?: string; progress?: number; file?: string; name?: string }
-type OcrPipeline = (image: HTMLCanvasElement, options?: { max_new_tokens: number; no_repeat_ngram_size: number; repetition_penalty: number }) => Promise<Array<{ generated_text: string }> | { generated_text: string }>
+type OcrPipeline = (image: HTMLCanvasElement, options?: { max_new_tokens: number; no_repeat_ngram_size: number; repetition_penalty: number; use_cache: boolean }) => Promise<Array<{ generated_text: string }> | { generated_text: string }>
 
 let pipelinePromise: Promise<OcrPipeline> | null = null
 
@@ -157,7 +157,7 @@ export const trOCRService = {
       const recognized: string[] = []
       for (const [index, line] of lines.entries()) {
         onProgress(lines.length > 1 ? `Reading line ${index + 1} of ${lines.length} in ${imageFile.name}…` : `Reading ${imageFile.name}…`)
-        const result = await recognizer(line, { max_new_tokens: 96, no_repeat_ngram_size: 2, repetition_penalty: 1.15 })
+        const result = await recognizer(line, { max_new_tokens: 96, no_repeat_ngram_size: 2, repetition_penalty: 1.15, use_cache: false })
         recognized.push((Array.isArray(result) ? result.map(item => item.generated_text).join('\n') : result.generated_text).trim())
       }
       return recognized.filter(Boolean).join('\n')
