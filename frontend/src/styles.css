@@ -5886,6 +5886,21 @@ body,
 .from-image-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; }
 .from-image-error { color: var(--danger, #c46b62); font-size: 12px; }
 .settings-setup-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.settings-handwriting-models { display: grid; gap: 12px; margin: 18px 0; }
+.settings-handwriting-models .settings-section-heading { margin-bottom: 0; }
+.settings-handwriting-models .settings-section-heading h3 { margin: 0 0 5px; color: var(--ink); font-size: 15px; font-weight: 500; }
+.settings-handwriting-models .settings-section-heading p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.settings-handwriting-options { display: grid; gap: 8px; max-width: 620px; }
+.settings-handwriting-options > label { display: flex; align-items: center; gap: 11px; padding: 12px 13px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); cursor: pointer; }
+.settings-handwriting-options > label.is-selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.settings-handwriting-options > label.is-unavailable { color: var(--muted); cursor: default; }
+.settings-handwriting-options input { accent-color: var(--accent); }
+.settings-handwriting-options label > span { display: grid; gap: 4px; }
+.settings-handwriting-options b { font-size: 12px; font-weight: 500; }
+.settings-handwriting-options small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.settings-handwriting-options em { margin-left: auto; color: var(--accent); font-size: 10px; font-style: normal; }
+.settings-handwriting-progress { width: min(100%, 620px); color: var(--muted); font-size: 11px; }
+.settings-handwriting-progress p { margin: 0 0 8px; }
 .ai-onboarding-dialog { position: relative; }
 .ai-onboarding-close { position: absolute; top: 12px; right: 12px; display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; }
 .ai-onboarding-close:hover { color: var(--ink); border-color: var(--accent); }

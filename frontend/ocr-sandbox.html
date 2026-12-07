@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nomi handwriting sandbox</title>
+    <style>
+      :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #171a16; color: #f1f0e8; }
+      body { max-width: 1120px; margin: 0 auto; padding: 32px 20px; }
+      h1 { margin: 0; font-size: 26px; } p { color: #b8bcae; }
+      .card { border: 1px solid #41463b; border-radius: 12px; background: #20241e; padding: 18px; margin: 16px 0; }
+      .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+      button, input::file-selector-button { border: 1px solid #72836c; border-radius: 8px; padding: 9px 13px; color: #f1f0e8; background: #303a2e; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: wait; }
+      #image-preview { max-width: min(100%, 520px); max-height: 700px; object-fit: contain; display: block; margin-top: 14px; }
+      #results { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+      #results article { min-width: 0; }
+      #results h3 { margin-bottom: 8px; }
+      #results pre { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 90px; color: #eff3e9; font: inherit; }
+      #crop-previews { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
+      #crop-previews figure { margin: 0; padding: 8px; border: 1px solid #41463b; border-radius: 8px; background: #171a16; }
+      #crop-previews img { max-width: 100%; max-height: 150px; object-fit: contain; display: block; background: white; }
+      #crop-previews figcaption { margin-top: 6px; font: 11px/1.4 ui-monospace, Consolas, monospace; color: #adb3a7; }
+      #log { height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 ui-monospace, Consolas, monospace; color: #d9dfd1; }
+      .muted { color: #adb3a7; font-size: 13px; }
+      .error { color: #ffb8aa; }
+      .progress { color: #c6d9b4; }
+      label { display: inline-flex; gap: 8px; align-items: center; }
+    </style>
+  </head>
+  <body>
+    <h1>Handwriting model sandbox</h1>
+      <p>Runs Nomi’s handwriting reader directly, outside the diary flow. The sandbox uses the browser’s local model cache and records model download events, image sizes, results, and errors.</p>
+    <section class="card">
+      <div class="controls">
+        <input id="image-file" type="file" accept="image/*" />
+        <button id="load-sample" type="button">Load workspace sample</button>
+        <button id="compare" disabled>Compare Florence and PP-OCRv5</button>
+        <button id="download-log" disabled>Save log</button>
+        <button id="clear-log">Clear log</button>
+      </div>
+      <p class="muted" id="status">Florence-2 Base · 333 MB · whole photo. PP-OCRv5 Mobile · about 12 MB · finds and reads text lines locally.</p>
+      <img id="image-preview" alt="Selected handwriting sample preview" hidden />
+    </section>
+    <section class="card"><h2>Model input</h2><p class="muted">Nomi reads the complete photo directly.</p><div id="crop-previews"></div></section>
+    <section class="card"><h2>Recognition results</h2><div id="results">
+      <article><h3>Florence-2 Base · whole page</h3><pre id="florence-result">Select a journal photo, then compare both models.</pre></article>
+      <article><h3>PP-OCRv5 Mobile · detected text lines</h3><pre id="paddle-result">Waiting for comparison.</pre></article>
+    </div></section>
+    <section class="card"><h2>Diagnostic log</h2><pre id="log" aria-live="polite"></pre></section>
+    <script type="module" src="/src/ocrSandbox.ts"></script>
+  </body>
+</html>

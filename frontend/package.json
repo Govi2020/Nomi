@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:ocr-sandbox": "vite --host 127.0.0.1 --open /ocr-sandbox.html?sample=1",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
@@ -12,6 +13,7 @@
     "@hugeicons/core-free-icons": "^4.3.5",
     "@hugeicons/react": "^1.1.10",
     "@huggingface/transformers": "^4.3.2",
+    "@paddleocr/paddleocr-js": "0.4.2",
     "@tailwindcss/vite": "^4.1.0",
     "@tauri-apps/api": "^2.12.1",
     "@vitejs/plugin-react": "latest",

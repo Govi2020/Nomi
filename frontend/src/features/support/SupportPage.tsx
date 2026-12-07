@@ -9,6 +9,8 @@ import { isTauri } from '@tauri-apps/api/core'
 import { colorThemes, type ThemeId } from '../../theme'
 import { OnboardingModal } from '../../components/OnboardingModal'
 import type { OnboardingStep } from '../../components/OnboardingScreen'
+import { handwritingOcrService } from '../../services/handwritingOcrService'
+import { ModelProgressBar, progressValueFrom } from '../../components/ModelProgressBar'
 
 type SupportPerson = {
   name: string
@@ -60,6 +62,26 @@ export function SupportPage({ page, theme, onThemeChange, preferences, onPrefere
   const [listLoading, setListLoading] = useState(false)
   const [listError, setListError] = useState('')
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(null)
+  const [florencePrepared, setFlorencePrepared] = useState(() => handwritingOcrService.isPrepared('florence-2-base'))
+  const [downloadingFlorence, setDownloadingFlorence] = useState(false)
+  const [handwritingProgress, setHandwritingProgress] = useState('')
+  const [handwritingError, setHandwritingError] = useState('')
+
+  const downloadFlorence = async () => {
+    if (downloadingFlorence) return
+    setDownloadingFlorence(true)
+    setHandwritingError('')
+    try {
+      await handwritingOcrService.prepare(setHandwritingProgress, 'florence-2-base')
+      setFlorencePrepared(true)
+      onPreferenceChange({ handwritingOcrModel: 'florence-2-base' })
+      setHandwritingProgress('Florence is downloaded and selected.')
+    } catch (reason) {
+      setHandwritingError(reason instanceof Error ? reason.message : 'Could not download Florence.')
+    } finally {
+      setDownloadingFlorence(false)
+    }
+  }
 
   useEffect(() => {
     if (page !== 'People' && page !== 'Tasks') return
@@ -301,11 +323,29 @@ export function SupportPage({ page, theme, onThemeChange, preferences, onPrefere
       </section>
       <section className="settings-section settings-setup" aria-labelledby="settings-setup">
         <div className="settings-section-heading"><h2 id="settings-setup">Setup and downloads</h2><p>Return to these setup steps anytime to check local AI or prepare speech and handwriting tools.</p></div>
+        <div className="settings-handwriting-models" aria-labelledby="settings-handwriting-models-title">
+          <div className="settings-section-heading"><h3 id="settings-handwriting-models-title">Handwriting recognition</h3><p>Choose the smaller model for everyday use, or download Florence for more accurate reading. Both run on this device.</p></div>
+          <div className="settings-handwriting-options" role="radiogroup" aria-label="Handwriting recognition model">
+            <label className={preferences.handwritingOcrModel === 'pp-ocrv5-mobile' ? 'is-selected' : ''}>
+              <input type="radio" name="handwriting-ocr-model" value="pp-ocrv5-mobile" checked={preferences.handwritingOcrModel === 'pp-ocrv5-mobile'} onChange={() => onPreferenceChange({ handwritingOcrModel: 'pp-ocrv5-mobile' })} />
+              <span><b>PP-OCRv5 Mobile</b><small>Default · about 21 MB · faster, smaller download</small></span>
+              {preferences.handwritingOcrModel === 'pp-ocrv5-mobile' && <em>In use</em>}
+            </label>
+            <label className={`${florencePrepared ? '' : 'is-unavailable'} ${preferences.handwritingOcrModel === 'florence-2-base' ? 'is-selected' : ''}`}>
+              <input type="radio" name="handwriting-ocr-model" value="florence-2-base" disabled={!florencePrepared || downloadingFlorence} checked={preferences.handwritingOcrModel === 'florence-2-base'} onChange={() => onPreferenceChange({ handwritingOcrModel: 'florence-2-base' })} />
+              <span><b>Florence-2 Base</b><small>{florencePrepared ? 'Downloaded on this device' : 'About 333 MB'} · more accurate on handwriting · takes longer</small></span>
+              {preferences.handwritingOcrModel === 'florence-2-base' && <em>In use</em>}
+            </label>
+          </div>
+          {!florencePrepared && <button type="button" className="settings-secondary-action" disabled={downloadingFlorence} onClick={() => void downloadFlorence()}>{downloadingFlorence ? 'Downloading Florence…' : 'Download Florence and use it'}</button>}
+          {handwritingProgress && <div className="settings-handwriting-progress" role="status"><p>{handwritingProgress}</p>{downloadingFlorence && <ModelProgressBar label="Florence handwriting model download progress" value={progressValueFrom(handwritingProgress)} />}</div>}
+          {handwritingError && <p className="ai-setup-error" role="alert">{handwritingError}</p>}
+        </div>
         <div className="settings-setup-actions">
           <button className="settings-secondary-action" onClick={() => setOnboardingStep('welcome')}><RotateCcw size={15} />Run onboarding</button>
           <button className="settings-secondary-action" onClick={() => setOnboardingStep('ollama')}><ArtificialIntelligence size={15} />Check Ollama and AI models</button>
           <button className="settings-secondary-action" onClick={() => setOnboardingStep('voice')}><AudioLines size={15} />Voice and transcription models</button>
-          <button className="settings-secondary-action" onClick={() => setOnboardingStep('trocr')}><Paperclip size={15} />Handwriting model</button>
+          <button className="settings-secondary-action" onClick={() => setOnboardingStep('handwriting')}><Paperclip size={15} />Handwriting model</button>
         </div>
         <OnboardingModal step={onboardingStep} onClose={() => setOnboardingStep(null)} />
       </section>

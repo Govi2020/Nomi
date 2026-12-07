@@ -8,9 +8,9 @@ import { preloadWhisper, transcribePcm } from '../../services/localTranscription
 import { type AudioFrame, mergeOverlappingTranscript, sanitizeTranscribedText } from './transcript'
 import { PageHeading } from '../../components/PageHeading'
 import { energyOptions, moodOptions } from '../../services/userPreferences'
-import { trOCRService } from '../../services/trOCRService'
+import { handwritingOcrService, type HandwritingOcrModel } from '../../services/handwritingOcrService'
 
-function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (content: string) => void }) {
+function FromImageFlow({ onBack, onCreate, handwritingOcrModel }: { onBack: () => void; onCreate: (content: string) => void; handwritingOcrModel: HandwritingOcrModel }) {
   const [files, setFiles] = useState<File[]>([])
   const [texts, setTexts] = useState<string[]>([])
   const [processing, setProcessing] = useState(false)
@@ -37,7 +37,7 @@ function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (co
     setProcessing(true)
     setError('')
     try {
-      setTexts(await trOCRService.recognizeMultiple(files, setProgress))
+      setTexts(await handwritingOcrService.recognizeMultiple(files, setProgress, handwritingOcrModel))
       setProgress('Text is ready. Review it before adding it to your diary.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not read the images. Please try again.')
@@ -66,11 +66,11 @@ function FromImageFlow({ onBack, onCreate }: { onBack: () => void; onCreate: (co
         {previews[index] && <img src={previews[index]} alt={`Preview of ${file.name}`} />}
         <figcaption>{file.name}</figcaption><button type="button" aria-label={`Remove ${file.name}`} disabled={processing} onClick={() => setFiles(current => current.filter((_, item) => item !== index))}>Remove</button>
       </figure>)}</div>}
-      <button className="from-image-primary" type="button" disabled={!files.length || processing} onClick={() => trOCRService.isPrepared() ? void processImages() : setShowModelPrompt(true)}>{processing ? 'Reading images…' : `Read ${files.length || ''} ${files.length === 1 ? 'image' : 'images'}`}</button>
+      <button className="from-image-primary" type="button" disabled={!files.length || processing} onClick={() => handwritingOcrService.isPrepared(handwritingOcrModel) ? void processImages() : setShowModelPrompt(true)}>{processing ? 'Reading images…' : `Read ${files.length || ''} ${files.length === 1 ? 'image' : 'images'}`}</button>
       {processing && <p className="from-image-progress" role="status">{progress}</p>}
       {showModelPrompt && <div className="from-image-model-prompt" role="alertdialog" aria-labelledby="from-image-model-title" aria-describedby="from-image-model-copy">
         <b id="from-image-model-title">Download handwriting recognition?</b>
-        <p id="from-image-model-copy">A one-time download is needed to read these images. It will be kept on this device for future entries.</p>
+        <p id="from-image-model-copy">Nomi needs to download the {handwritingOcrModel === 'pp-ocrv5-mobile' ? 'small default model (about 21 MB)' : 'Florence model (about 333 MB)'} once. It will be kept on this device for future entries.</p>
         <div><button type="button" onClick={() => setShowModelPrompt(false)}>Not now</button><button className="from-image-primary" type="button" onClick={() => { setShowModelPrompt(false); void processImages() }}>Download and continue</button></div>
       </div>}
     </> : <>
@@ -137,7 +137,7 @@ function rawOffsetForFormattedText(value: string, visibleOffset: number) {
   return raw
 }
 
-export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, useMemoryForDigDeeper, autoGenerateMood, onDelete, showFromImage, onFromImageOpen, onFromImageClose }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; useMemoryForDigDeeper: boolean; autoGenerateMood: boolean; onDelete: (entry: DiaryEntry) => Promise<void>; showFromImage: boolean; onFromImageOpen: () => void; onFromImageClose: () => void }) {
+export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaultMood, defaultEnergy, spellCheck, editorTextSize, useMemoryForDigDeeper, autoGenerateMood, handwritingOcrModel, onDelete, showFromImage, onFromImageOpen, onFromImageClose }: { diary: DiaryEntry[]; selected: DiaryEntry | null; onSelect: (entry: DiaryEntry | null) => void; onSave: (entry: DiaryEntry) => Promise<DiaryEntry>; loadError: string; defaultMood: string; defaultEnergy: string; spellCheck: boolean; editorTextSize: number; useMemoryForDigDeeper: boolean; autoGenerateMood: boolean; handwritingOcrModel: HandwritingOcrModel; onDelete: (entry: DiaryEntry) => Promise<void>; showFromImage: boolean; onFromImageOpen: () => void; onFromImageClose: () => void }) {
   const [search, setSearch] = useState('')
   const [uploadingMedia, setUploadingMedia] = useState(false)
   const [mediaUploadError, setMediaUploadError] = useState('')
@@ -897,7 +897,7 @@ export function DiaryPage({ diary, selected, onSelect, onSave, loadError, defaul
     onFromImageClose()
     setEditingDiary(true)
   }
-  if (showFromImage) return <FromImageFlow onBack={() => { onFromImageClose(); onSelect(null) }} onCreate={createFromImageEntry} />
+  if (showFromImage) return <FromImageFlow onBack={() => { onFromImageClose(); onSelect(null) }} onCreate={createFromImageEntry} handwritingOcrModel={handwritingOcrModel} />
   const diaryParts: ({ type: 'text'; start: number; end: number } | { type: 'block'; block: DiaryBlock })[] = []
   if (selected) {
     let start = 0

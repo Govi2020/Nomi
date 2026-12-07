@@ -3,12 +3,14 @@ import { openOllamaDownload } from '../services/apiClient'
 import { preloadKokoro } from '../services/kokoroTtsService'
 import { downloadMissingAiModels, getLocalAiStatus, type LocalAiStatus } from '../services/localAiService'
 import { talkTranscriptionService } from '../services/talkTranscriptionService'
-import { trOCRService } from '../services/trOCRService'
+import { handwritingOcrService } from '../services/handwritingOcrService'
 import { ModelProgressBar, progressValueFrom } from './ModelProgressBar'
 import { Cancel } from './icons'
 import { isTauri } from '@tauri-apps/api/core'
 
-export type OnboardingStep = 'welcome' | 'ollama' | 'voice' | 'trocr'
+export type OnboardingStep = 'welcome' | 'ollama' | 'voice' | 'handwriting'
+
+type LocalModel = 'whisper' | 'parakeet' | 'nemotron' | 'kokoro' | 'handwriting'
 
 export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSetupProgress, onAiReadyChange, initialStep = 'welcome' }: { onFinish: () => void; onClose?: () => void; voiceSetupStatus?: string; voiceSetupProgress?: number | null; onAiReadyChange?: (ready: boolean) => void; initialStep?: OnboardingStep }) {
   const [step, setStep] = useState<OnboardingStep>(initialStep)
@@ -16,7 +18,7 @@ export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSet
   const [checkingAi, setCheckingAi] = useState(false)
   const [downloadingAi, setDownloadingAi] = useState(false)
   const [aiProgress, setAiProgress] = useState('')
-  const [downloading, setDownloading] = useState<'whisper' | 'parakeet' | 'nemotron' | 'kokoro' | 'trocr' | null>(null)
+  const [downloading, setDownloading] = useState<LocalModel | null>(null)
   const [voiceProgress, setVoiceProgress] = useState('')
   const [error, setError] = useState('')
 
@@ -55,15 +57,15 @@ export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSet
     }
   }
 
-  const downloadVoiceModel = async (model: 'whisper' | 'parakeet' | 'nemotron' | 'kokoro' | 'trocr') => {
+  const downloadLocalModel = async (model: LocalModel) => {
     setDownloading(model)
     setError('')
-    const modelName = model === 'parakeet' ? 'Parakeet' : model === 'nemotron' ? 'Nemotron' : model === 'whisper' ? 'Whisper' : model === 'trocr' ? 'TrOCR handwriting' : 'Kokoro'
+    const modelName = model === 'parakeet' ? 'Parakeet' : model === 'nemotron' ? 'Nemotron' : model === 'whisper' ? 'Whisper' : model === 'handwriting' ? 'Handwriting recognition' : 'Kokoro'
     setVoiceProgress(`Preparing ${modelName}…`)
     try {
       if (model === 'whisper' || model === 'parakeet' || model === 'nemotron') {
         await talkTranscriptionService.prepare(setVoiceProgress, model === 'parakeet' ? 'parakeet-ctc' : model)
-      } else if (model === 'trocr') await trOCRService.prepare(setVoiceProgress)
+      } else if (model === 'handwriting') await handwritingOcrService.prepare(setVoiceProgress)
       else await preloadKokoro(setVoiceProgress)
       setVoiceProgress(`${modelName} is ready on this device.`)
     } catch (reason) {
@@ -76,7 +78,7 @@ export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSet
   return <div className="ai-onboarding-overlay">
     <section className="ai-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" aria-describedby="onboarding-copy">
       {onClose && <button className="ai-onboarding-close" type="button" aria-label="Close setup" onClick={onClose}><Cancel size={17} /></button>}
-      <div className="ai-onboarding-step">{step === 'welcome' ? 'WELCOME' : step === 'ollama' ? 'OPTIONAL · LOCAL AI' : step === 'trocr' ? 'OPTIONAL · HANDWRITING' : 'OPTIONAL · VOICE'}</div>
+      <div className="ai-onboarding-step">{step === 'welcome' ? 'WELCOME' : step === 'ollama' ? 'OPTIONAL · LOCAL AI' : step === 'handwriting' ? 'OPTIONAL · HANDWRITING' : 'OPTIONAL · VOICE'}</div>
       {voiceSetupStatus && <div className="ai-onboarding-progress" role="status"><p>{voiceSetupStatus}</p><ModelProgressBar label="Voice model setup progress" value={voiceSetupStatus.includes('needs attention') ? 0 : voiceSetupProgress ?? null} /></div>}
       {step === 'welcome' && <>
         <h1 id="onboarding-title">A private place to remember</h1>
@@ -107,11 +109,10 @@ export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSet
         <h1 id="onboarding-title">Add voice tools</h1>
         <p id="onboarding-copy">Nomi starts preparing your selected speech model and, when voice replies are on, Kokoro as the app opens. First downloads can take a while. Whisper and Nemotron are available as alternatives.</p>
         <div className="ai-onboarding-downloads">
-          <div><span><b>Parakeet</b><small>Default Talk speech model. Larger first download.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('parakeet')}>{downloading === 'parakeet' ? 'Downloading…' : 'Download'}</button></div>
-          <div><span><b>Whisper</b><small>An alternative speech model for Talk and diary dictation.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('whisper')}>{downloading === 'whisper' ? 'Downloading…' : 'Download'}</button></div>
-          {isTauri() && /Windows/i.test(navigator.userAgent) && <div><span><b>Nemotron</b><small>Optional Windows desktop speech model. May take several minutes to set up.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('nemotron')}>{downloading === 'nemotron' ? 'Preparing…' : 'Set up'}</button></div>}
-          <div><span><b>Kokoro</b><small>Reads AI replies aloud on this device.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('kokoro')}>{downloading === 'kokoro' ? 'Downloading…' : 'Download'}</button></div>
-          <div><span><b>TrOCR Handwriting</b><small>Read handwritten notes from images. A large download, saved on this device.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('trocr')}>{downloading === 'trocr' ? 'Downloading…' : 'Download'}</button></div>
+          <div><span><b>Parakeet</b><small>Default Talk speech model. Larger first download.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadLocalModel('parakeet')}>{downloading === 'parakeet' ? 'Downloading…' : 'Download'}</button></div>
+          <div><span><b>Whisper</b><small>Used for diary dictation and as a Talk fallback.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadLocalModel('whisper')}>{downloading === 'whisper' ? 'Downloading…' : 'Download'}</button></div>
+          {isTauri() && /Windows/i.test(navigator.userAgent) && <div><span><b>Nemotron</b><small>Optional Windows desktop speech model. May take several minutes to set up.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadLocalModel('nemotron')}>{downloading === 'nemotron' ? 'Preparing…' : 'Set up'}</button></div>}
+          <div><span><b>Kokoro</b><small>Reads AI replies aloud on this device.</small></span><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadLocalModel('kokoro')}>{downloading === 'kokoro' ? 'Downloading…' : 'Download'}</button></div>
         </div>
         {voiceProgress && <div className="ai-onboarding-progress" role="status"><p>{voiceProgress}</p><ModelProgressBar label="Voice model download progress" value={progressValueFrom(voiceProgress)} /></div>}
         {error && <p className="ai-setup-error" role="alert">{error}</p>}
@@ -121,10 +122,10 @@ export function OnboardingScreen({ onFinish, onClose, voiceSetupStatus, voiceSet
           <button type="button" className="ai-onboarding-text-button" disabled={downloading !== null} onClick={onFinish}>Skip setup</button>
         </div>
       </>}
-      {step === 'trocr' && <>
+      {step === 'handwriting' && <>
         <h1 id="onboarding-title">Read handwritten notes</h1>
-        <p id="onboarding-copy">Download the handwriting model to create diary entries from photos. It runs on this device and is kept for future sessions.</p>
-        <div className="ai-onboarding-actions"><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadVoiceModel('trocr')}>{downloading === 'trocr' ? 'Downloading…' : 'Download handwriting model'}</button></div>
+        <p id="onboarding-copy">Download the small default handwriting model (about 21 MB) to create diary entries from photos. You can get the larger, more accurate Florence model in Settings.</p>
+        <div className="ai-onboarding-actions"><button type="button" className="ai-setup-secondary" disabled={downloading !== null} onClick={() => void downloadLocalModel('handwriting')}>{downloading === 'handwriting' ? 'Downloading…' : 'Download small model'}</button></div>
         {voiceProgress && <div className="ai-onboarding-progress" role="status"><p>{voiceProgress}</p><ModelProgressBar label="Handwriting model download progress" value={progressValueFrom(voiceProgress)} /></div>}
         {error && <p className="ai-setup-error" role="alert">{error}</p>}
         <div className="ai-onboarding-footer"><button type="button" className="ai-onboarding-back" disabled={downloading !== null} onClick={() => setStep('voice')}>Back</button><button type="button" className="ai-onboarding-text-button" disabled={downloading !== null} onClick={onFinish}>Finish</button></div>

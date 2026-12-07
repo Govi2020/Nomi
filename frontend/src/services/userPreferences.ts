@@ -13,6 +13,7 @@ export interface UserPreferences {
   autoJournalTalk: boolean
   autoGenerateMood: boolean
   speechToTextModel: 'whisper' | 'parakeet-ctc' | 'nemotron'
+  handwritingOcrModel: 'pp-ocrv5-mobile' | 'florence-2-base'
 }
 
 export const defaultUserPreferences: UserPreferences = {
@@ -27,6 +28,7 @@ export const defaultUserPreferences: UserPreferences = {
   autoJournalTalk: false,
   autoGenerateMood: false,
   speechToTextModel: 'parakeet-ctc',
+  handwritingOcrModel: 'pp-ocrv5-mobile',
 }
 
 export function loadUserPreferences(): UserPreferences {
@@ -56,6 +58,9 @@ export function loadUserPreferences(): UserPreferences {
       speechToTextModel: stored.speechToTextModel === 'whisper' || stored.speechToTextModel === 'nemotron' || stored.speechToTextModel === 'parakeet-ctc'
         ? stored.speechToTextModel
         : defaultUserPreferences.speechToTextModel,
+      handwritingOcrModel: stored.handwritingOcrModel === 'florence-2-base' || stored.handwritingOcrModel === 'pp-ocrv5-mobile'
+        ? stored.handwritingOcrModel
+        : defaultUserPreferences.handwritingOcrModel,
     }
   } catch {
     return defaultUserPreferences
