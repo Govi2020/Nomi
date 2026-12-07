@@ -1,7 +1,7 @@
 import './onnxRuntime'
 
-const MODEL_ID = 'Xenova/trocr-base-handwritten'
-const MODEL_REVISION = 'e301d1c4c4d4ece88f164518eb7aee07062eaca2'
+const MODEL_ID = 'onnx-community/trocr-base-handwritten-ONNX'
+const MODEL_REVISION = '86de29d71e7229d7fd116c5213bebe5bd304ffd7'
 const MODEL_READY_KEY = `nomi-model-ready:${MODEL_ID}@${MODEL_REVISION}`
 type ProgressHandler = (message: string) => void
 type ModelProgress = { status?: string; progress?: number }
@@ -19,7 +19,7 @@ async function createPipeline(onProgress: ProgressHandler): Promise<OcrPipeline>
     }
   }
   const recognizer = await pipeline('image-to-text', MODEL_ID, {
-    dtype: 'q8',
+    dtype: 'int8',
     device: 'wasm',
     revision: MODEL_REVISION,
     progress_callback,
@@ -32,6 +32,14 @@ async function createPipeline(onProgress: ProgressHandler): Promise<OcrPipeline>
 
 function markModelReady() {
   try { localStorage.setItem(MODEL_READY_KEY, 'true') } catch { /* Storage may be unavailable in a restricted browser context. */ }
+}
+
+function isRepeatedDigitFailure(text: string) {
+  const digits = text.replace(/\s/g, '')
+  if (digits.length < 8 || !/^\d+$/.test(digits)) return false
+  const counts = new Map<string, number>()
+  for (const digit of digits) counts.set(digit, (counts.get(digit) ?? 0) + 1)
+  return Math.max(...counts.values()) / digits.length >= 0.7
 }
 
 function getPipeline(onProgress: ProgressHandler) {
@@ -161,7 +169,9 @@ export const trOCRService = {
         const result = await recognizer(line, { max_new_tokens: 96, no_repeat_ngram_size: 2, repetition_penalty: 1.15, use_cache: false })
         recognized.push((Array.isArray(result) ? result.map(item => item.generated_text).join('\n') : result.generated_text).trim())
       }
-      return recognized.filter(Boolean).join('\n')
+      const text = recognized.filter(Boolean).join('\n')
+      if (isRepeatedDigitFailure(text)) throw new Error('I couldn’t read that handwriting clearly. Try a brighter, closer photo with the writing in focus.')
+      return text
     } finally {
       URL.revokeObjectURL(imageUrl)
     }
